@@ -29,7 +29,6 @@ class Course(models.Model):
     semester = models.PositiveIntegerField()
     department = models.CharField(max_length=100)
     description = models.TextField(blank=True)
-
     instructor_name = models.CharField(max_length=100)
     instructor_email = models.EmailField(blank=True)
 
@@ -73,6 +72,18 @@ class UserProfile(models.Model):
         ("teacher", "Teacher"),
         ("student", "Student"),
     ]
+
+    
+    STATUS_CHOICES = [
+    ("pending", "Pending"),
+    ("approved", "Approved"),
+    ("rejected", "Rejected"),
+]
+    status = models.CharField(
+    max_length=10,
+    choices=STATUS_CHOICES,
+    default="approved"
+)
 
     user = models.OneToOneField(User, on_delete=models.CASCADE)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)

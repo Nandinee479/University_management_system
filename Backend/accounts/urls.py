@@ -16,4 +16,5 @@ urlpatterns = [
     path("test-register/", views.test_register, name="test_register"),
     path("login/", views.login_user, name="login_user"),
     path("test-login/", views.test_login, name="test_login"),
+    path('test-update/', views.test_update_student, name='test_update_student'),
 ]

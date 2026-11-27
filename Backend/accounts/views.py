@@ -59,6 +59,39 @@ def student_info(request):
 
     return JsonResponse(data, safe=False)
 
+def role_required(*allowed_roles):
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(request, *args, **kwargs):
+
+            if not request.user.is_authenticated:
+                return JsonResponse(
+                    {"error": "Please login first"},
+                    status=401
+                )
+
+            if request.user.is_superuser:
+                return view_func(request, *args, **kwargs)
+
+            try:
+                user_role = request.user.userprofile.role
+            except UserProfile.DoesNotExist:
+                return JsonResponse(
+                    {"error": "User profile not found"},
+                    status=403
+                )
+
+            if user_role not in allowed_roles:
+                return JsonResponse(
+                    {"error": "Permission denied"},
+                    status=403
+                )
+
+            return view_func(request, *args, **kwargs)
+
+        return wrapper
+    return decorator
+
 def student_detail(request, student_id):
     student = get_object_or_404(Student, student_id=student_id)
 
@@ -73,7 +106,7 @@ def student_detail(request, student_id):
     return JsonResponse(data)
 
 @csrf_exempt
-@login_required_api
+@role_required('admin')
 def create_student(request):
     if request.method != 'POST':
         return JsonResponse(
@@ -88,6 +121,14 @@ def create_student(request):
         student_id = data.get('student_id')
         department = data.get('department')
         semester = data.get('semester')
+        if semester is not None:
+            try:
+                semester = int(semester)
+            except (ValueError, TypeError):
+                return JsonResponse(
+                    {'error': 'Semester must be a positive integer'},
+                    status=400
+                )
         status = data.get('status', 'active')
 
         if not all([name, student_id, department, semester]):
@@ -178,7 +219,7 @@ def test_create_student(request):
         </script>
     """)
 @csrf_exempt
-@login_required_api
+@role_required('admin')
 def update_student(request, student_id):
     if request.method != 'PUT':
         return JsonResponse(
@@ -194,6 +235,15 @@ def update_student(request, student_id):
         department = data.get('department')
         semester = data.get('semester')
         status = data.get('status')
+
+        if semester is not None:
+            try:
+                semester = int(semester)
+            except (ValueError, TypeError):
+                return JsonResponse(
+                    {'error': 'Semester must be a positive integer'},
+                    status=400
+                )
 
         if name is not None:
             student.name = name
@@ -218,7 +268,7 @@ def update_student(request, student_id):
 
 
 @csrf_exempt
-@login_required_api
+@role_required('admin')
 def delete_student(request, student_id):
     if request.method != 'DELETE':
         return JsonResponse(
@@ -271,6 +321,11 @@ def test_update_student(request):
             <input name="student_id" placeholder="Student ID" required><br>
             <input name="name" placeholder="New name" required><br>
             <input name="department" placeholder="New department" required><br>
+            <input name="semester" type="number" min="1" placeholder="New semester" required><br>
+             <select name="status">
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+            </select><br>
             <button type="submit">Update Student</button>
         </form>
 
@@ -420,9 +475,9 @@ def register_user(request):
         UserProfile.objects.create(
             user=user,
             role=role,
-            student=student
-        )
-
+            student=student,
+            status="pending"
+)
         return JsonResponse({
             "success": True,
             "message": "Registration successful",
@@ -485,7 +540,7 @@ def login_user(request):
         data = json.loads(request.body)
         username = data["username"]
         password = data["password"]
-    except (json.JSONDecodeError, KeyError):
+    except (json.JSONDecodeError, KeyError, TypeError):
         return JsonResponse(
             {"error": "username and password are required"},
             status=400
@@ -499,14 +554,28 @@ def login_user(request):
             status=401
         )
 
-    login(request, user)
     try:
-        role = user.userprofile.role
+        profile = user.userprofile
     except UserProfile.DoesNotExist:
         return JsonResponse(
             {"error": "User profile not found"},
             status=403
         )
+
+    if profile.status == "pending":
+        return JsonResponse(
+            {"error": "Your account is waiting for admin approval"},
+            status=403
+        )
+
+    if profile.status == "rejected":
+        return JsonResponse(
+            {"error": "Your registration has been rejected"},
+            status=403
+        )
+
+    login(request, user)
+    role = profile.role
 
     return JsonResponse({
         "message": "Login successful",
