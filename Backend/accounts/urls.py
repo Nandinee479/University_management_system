@@ -17,4 +17,9 @@ urlpatterns = [
     path("login/", views.login_user, name="login_user"),
     path("test-login/", views.test_login, name="test_login"),
     path('test-update/', views.test_update_student, name='test_update_student'),
+    path("admin/pending-teachers/", views.pending_teachers, name="pending_teachers"),
+    path("admin/approve-teacher/<str:username>/", views.approve_teacher, name="approve_teacher"),
+    path("test-approve-teacher/", views.test_approve_teacher, name="test_approve_teacher"),
+    path("admin/reject-teacher/<str:username>/", views.reject_teacher, name="reject_teacher"),
+    path("test-reject-teacher/", views.test_reject_teacher, name="test_reject_teacher"),
 ]

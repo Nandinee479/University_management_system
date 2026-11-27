@@ -607,3 +607,130 @@ def test_login(request):
         }
         </script>
     """)
+@role_required("admin")
+def pending_teachers(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    teachers = UserProfile.objects.filter(
+        role="teacher",
+        status="pending"
+    ).select_related("user")
+
+    teacher_list = []
+
+    for profile in teachers:
+        teacher_list.append({
+            "username": profile.user.username,
+            "email": profile.user.email,
+            "date_joined": profile.user.date_joined,
+            "status": profile.status
+        })
+
+    return JsonResponse({
+        "total_pending": len(teacher_list),
+        "teachers": teacher_list
+    })
+@csrf_exempt
+@role_required("admin")
+def approve_teacher(request, username):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        profile = UserProfile.objects.get(
+            user__username=username,
+            role="teacher",
+            status="pending"
+        )
+    except UserProfile.DoesNotExist:
+        return JsonResponse(
+            {"error": "Pending teacher not found"},
+            status=404
+        )
+
+    profile.status = "approved"
+    profile.save()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Teacher approved successfully"
+    })
+def test_approve_teacher(request):
+    return HttpResponse("""
+        <h2>Approve Teacher Test</h2>
+
+        <button onclick="approveTeacher()">Approve Raihan</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function approveTeacher() {
+            const response = await fetch(
+                '/admin/approve-teacher/Raihan/',
+                { method: 'POST' }
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def reject_teacher(request, username):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        profile = UserProfile.objects.get(
+            user__username=username,
+            role="teacher",
+            status="pending"
+        )
+    except UserProfile.DoesNotExist:
+        return JsonResponse(
+            {"error": "Pending teacher not found"},
+            status=404
+        )
+
+    profile.status = "rejected"
+    profile.save()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Teacher rejected successfully"
+    })
+def test_reject_teacher(request):
+    return HttpResponse("""
+        <h2>Reject Teacher Test</h2>
+
+        <input id="username" placeholder="Teacher Username">
+
+        <button onclick="rejectTeacher()">Reject</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function rejectTeacher() {
+            const username = document.getElementById('username').value;
+
+            const response = await fetch(
+                `/admin/reject-teacher/${encodeURIComponent(username)}/`,
+                { method: 'POST' }
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
