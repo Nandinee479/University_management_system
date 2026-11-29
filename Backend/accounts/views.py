@@ -10,6 +10,7 @@ from .models import Enrollment, Student, UserProfile, Teacher
 from django.db import transaction
 from datetime import date
 from django.db.models import Q
+from .models import Enrollment, Student, UserProfile, Teacher, Department
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -1201,6 +1202,462 @@ def test_delete_teacher(request):
             const response = await fetch(
                 '/admin/teachers/' + encodeURIComponent(username) + '/delete/',
                 { method: 'DELETE' }
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def create_department(request):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    name = data.get("name", "").strip()
+    code = data.get("code", "").strip().upper()
+    description = data.get("description", "").strip()
+    head_of_department = data.get("head_of_department", "").strip()
+
+    if not name or not code:
+        return JsonResponse(
+            {"error": "Department name and code are required"},
+            status=400
+        )
+
+    if Department.objects.filter(name__iexact=name).exists():
+        return JsonResponse(
+            {"error": "Department name already exists"},
+            status=400
+        )
+
+    if Department.objects.filter(code__iexact=code).exists():
+        return JsonResponse(
+            {"error": "Department code already exists"},
+            status=400
+        )
+
+    department = Department.objects.create(
+        name=name,
+        code=code,
+        description=description,
+        head_of_department=head_of_department
+    )
+
+    return JsonResponse({
+        "success": True,
+        "message": "Department created successfully",
+        "department": {
+            "id": department.id,
+            "name": department.name,
+            "code": department.code,
+            "description": department.description,
+            "head_of_department": department.head_of_department,
+            "status": department.status
+        }
+    }, status=201)
+def test_create_department(request):
+    return HttpResponse("""
+        <h2>Create Department Test</h2>
+
+        <input id="name" placeholder="Department Name"><br><br>
+
+        <input id="code" placeholder="Department Code"><br><br>
+
+        <textarea id="description" placeholder="Description"></textarea><br><br>
+
+        <input id="head" placeholder="Head of Department"><br><br>
+
+        <button onclick="createDepartment()">Add Department</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function createDepartment() {
+            const data = {
+                name: document.getElementById('name').value,
+                code: document.getElementById('code').value,
+                description: document.getElementById('description').value,
+                head_of_department: document.getElementById('head').value
+            };
+
+            const response = await fetch('/admin/departments/create/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(data)
+            });
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@role_required("admin")
+def all_departments(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    departments = Department.objects.all().order_by("name")
+
+    department_list = []
+
+    for department in departments:
+        department_list.append({
+            "id": department.id,
+            "name": department.name,
+            "code": department.code,
+            "description": department.description,
+            "head_of_department": department.head_of_department,
+            "status": department.status,
+            "created_at": department.created_at
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_departments": departments.count(),
+        "departments": department_list
+    })
+def test_all_departments(request):
+    return HttpResponse("""
+        <h2>All Departments Test</h2>
+
+        <button onclick="loadDepartments()">Load Departments</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function loadDepartments() {
+            const response = await fetch('/admin/departments/');
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@role_required("admin")
+def department_details(request, department_id):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    department = get_object_or_404(
+        Department,
+        id=department_id
+    )
+
+    return JsonResponse({
+        "success": True,
+        "department": {
+            "id": department.id,
+            "name": department.name,
+            "code": department.code,
+            "description": department.description,
+            "head_of_department": department.head_of_department,
+            "status": department.status,
+            "created_at": department.created_at
+        }
+    })
+def test_department_details(request):
+    return HttpResponse("""
+        <h2>Department Details Test</h2>
+
+        <input id="department_id" placeholder="Department ID">
+
+        <button onclick="loadDepartment()">Get Details</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function loadDepartment() {
+            const id = document.getElementById('department_id').value;
+
+            const response = await fetch(
+                `/admin/departments/${id}/`
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def update_department(request, department_id):
+    if request.method != "PUT":
+        return JsonResponse(
+            {"error": "Only PUT method is allowed"},
+            status=405
+        )
+
+    department = get_object_or_404(
+        Department,
+        id=department_id
+    )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    if "name" in data:
+        name = data["name"].strip()
+
+        if not name:
+            return JsonResponse(
+                {"error": "Department name cannot be empty"},
+                status=400
+            )
+
+        if Department.objects.filter(
+            name__iexact=name
+        ).exclude(id=department.id).exists():
+            return JsonResponse(
+                {"error": "Department name already exists"},
+                status=400
+            )
+
+        department.name = name
+
+    if "code" in data:
+        code = data["code"].strip().upper()
+
+        if not code:
+            return JsonResponse(
+                {"error": "Department code cannot be empty"},
+                status=400
+            )
+
+        if Department.objects.filter(
+            code__iexact=code
+        ).exclude(id=department.id).exists():
+            return JsonResponse(
+                {"error": "Department code already exists"},
+                status=400
+            )
+
+        department.code = code
+
+    if "description" in data:
+        department.description = data["description"].strip()
+
+    if "head_of_department" in data:
+        department.head_of_department = data["head_of_department"].strip()
+
+    if "status" in data:
+        status = data["status"].strip().lower()
+
+        if status not in ["active", "inactive"]:
+            return JsonResponse(
+                {"error": "Status must be active or inactive"},
+                status=400
+            )
+
+        department.status = status
+
+    department.save()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Department updated successfully",
+        "department": {
+            "id": department.id,
+            "name": department.name,
+            "code": department.code,
+            "description": department.description,
+            "head_of_department": department.head_of_department,
+            "status": department.status
+        }
+    })
+def test_update_department(request):
+    return HttpResponse("""
+        <h2>Update Department Test</h2>
+
+        <input id="department_id" placeholder="Department ID"><br><br>
+
+        <textarea id="data" rows="8" cols="40">{
+    "name": "Computer Science and Engineering",
+    "description": "Updated department description"
+}</textarea><br><br>
+
+        <button onclick="updateDepartment()">Update Department</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function updateDepartment() {
+            const id = document.getElementById('department_id').value;
+
+            try {
+                const data = JSON.parse(
+                    document.getElementById('data').value
+                );
+
+                const response = await fetch(
+                    `/admin/departments/${id}/update/`,
+                    {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(data)
+                    }
+                );
+
+                document.getElementById('result').textContent =
+                    await response.text();
+
+            } catch (error) {
+                document.getElementById('result').textContent =
+                    error.message;
+            }
+        }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def delete_department(request, department_id):
+    if request.method != "DELETE":
+        return JsonResponse(
+            {"error": "Only DELETE method is allowed"},
+            status=405
+        )
+
+    department = get_object_or_404(
+        Department,
+        id=department_id
+    )
+
+    department.delete()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Department deleted successfully"
+    })
+def test_delete_department(request):
+    return HttpResponse("""
+        <h2>Delete Department Test</h2>
+
+        <input id="department_id" placeholder="Department ID"><br><br>
+
+        <button onclick="deleteDepartment()">Delete Department</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function deleteDepartment() {
+            const id = document.getElementById('department_id').value;
+
+            if (!confirm('Are you sure you want to delete this department?')) {
+                return;
+            }
+
+            const response = await fetch(
+                `/admin/departments/${id}/delete/`,
+                {
+                    method: 'DELETE'
+                }
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+@role_required("admin")
+def search_departments(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    departments = Department.objects.all()
+
+    search = request.GET.get("search", "").strip()
+    status = request.GET.get("status", "").strip().lower()
+
+    if search:
+        departments = departments.filter(
+            Q(name__icontains=search) |
+            Q(code__icontains=search) |
+            Q(head_of_department__icontains=search)
+        )
+
+    if status:
+        if status not in ["active", "inactive"]:
+            return JsonResponse(
+                {"error": "Invalid status"},
+                status=400
+            )
+
+        departments = departments.filter(status=status)
+
+    department_list = []
+
+    for department in departments.order_by("name"):
+        department_list.append({
+            "id": department.id,
+            "name": department.name,
+            "code": department.code,
+            "head_of_department": department.head_of_department,
+            "status": department.status
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_departments": len(department_list),
+        "departments": department_list
+    })
+def test_search_departments(request):
+    return HttpResponse("""
+        <h2>Search Departments Test</h2>
+
+        <input id="search" placeholder="Search name, code or HOD"><br><br>
+
+        <select id="status">
+            <option value="">All Status</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+        </select><br><br>
+
+        <button onclick="searchDepartments()">Search</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function searchDepartments() {
+            const search = document.getElementById('search').value;
+            const status = document.getElementById('status').value;
+
+            const params = new URLSearchParams();
+
+            if (search) params.append('search', search);
+            if (status) params.append('status', status);
+
+            const response = await fetch(
+                `/admin/departments/search/?${params.toString()}`
             );
 
             document.getElementById('result').textContent =
