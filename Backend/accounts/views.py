@@ -10,7 +10,7 @@ from .models import Enrollment, Student, UserProfile, Teacher
 from django.db import transaction
 from datetime import date
 from django.db.models import Q
-from .models import Enrollment, Student, UserProfile, Teacher, Department, Course
+from .models import Enrollment, Student, UserProfile, Teacher, Department, Course, Notice
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -2207,6 +2207,461 @@ def test_search_courses(request):
                     `/admin/courses/search/?${params.toString()}`
                 );
 
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+
+@csrf_exempt
+@role_required("admin")
+def create_notice(request):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    title = data.get("title", "").strip()
+    message = data.get("message", "").strip()
+
+    if not title or not message:
+        return JsonResponse(
+            {"error": "Title and message are required"},
+            status=400
+        )
+
+    notice = Notice.objects.create(
+        title=title,
+        message=message,
+        created_by=request.user
+    )
+
+    return JsonResponse({
+        "success": True,
+        "message": "Notice created successfully",
+        "notice": {
+            "id": notice.id,
+            "title": notice.title,
+            "message": notice.message,
+            "created_by": notice.created_by.username,
+            "created_at": notice.created_at
+        }
+    }, status=201)
+def test_create_notice(request):
+    return HttpResponse("""
+        <h2>Create Notice Test</h2>
+
+        <input id="title" placeholder="Notice Title"><br><br>
+
+        <textarea id="message" placeholder="Notice Message"></textarea>
+        <br><br>
+
+        <button onclick="createNotice()">Create Notice</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function createNotice() {
+                const title = document.getElementById("title").value;
+                const message = document.getElementById("message").value;
+
+                const response = await fetch("/admin/notices/create/", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({title, message})
+                });
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def all_notices(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    notices = Notice.objects.select_related(
+        "created_by"
+    ).all().order_by("-created_at")
+
+    notice_list = []
+
+    for notice in notices:
+        notice_list.append({
+            "id": notice.id,
+            "title": notice.title,
+            "message": notice.message,
+            "created_by": notice.created_by.username,
+            "created_at": notice.created_at,
+            "updated_at": notice.updated_at
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_notices": len(notice_list),
+        "notices": notice_list
+    })
+def test_all_notices(request):
+    return HttpResponse("""
+        <h2>All Notices Test</h2>
+
+        <button onclick="loadNotices()">Load Notices</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadNotices() {
+                const response = await fetch("/admin/notices/");
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def notice_details(request, notice_id):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    try:
+        notice = Notice.objects.select_related(
+            "created_by"
+        ).get(id=notice_id)
+    except Notice.DoesNotExist:
+        return JsonResponse(
+            {"error": "Notice not found"},
+            status=404
+        )
+
+    return JsonResponse({
+        "success": True,
+        "notice": {
+            "id": notice.id,
+            "title": notice.title,
+            "message": notice.message,
+            "created_by": notice.created_by.username,
+            "created_at": notice.created_at,
+            "updated_at": notice.updated_at
+        }
+    })
+def test_notice_details(request):
+    return HttpResponse("""
+        <h2>Notice Details Test</h2>
+
+        <input id="notice_id" type="number" placeholder="Notice ID">
+
+        <button onclick="loadNotice()">View Notice</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadNotice() {
+                const noticeId = document.getElementById("notice_id").value;
+
+                const response = await fetch(
+                    `/admin/notices/${noticeId}/`
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def update_notice(request, notice_id):
+    if request.method != "PUT":
+        return JsonResponse(
+            {"error": "Only PUT method is allowed"},
+            status=405
+        )
+
+    notice = get_object_or_404(Notice, id=notice_id)
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    if not data:
+        return JsonResponse(
+            {"error": "At least one field is required"},
+            status=400
+        )
+
+    if "title" in data:
+        title = data["title"]
+
+        if not isinstance(title, str) or not title.strip():
+            return JsonResponse(
+                {"error": "Title cannot be empty"},
+                status=400
+            )
+
+        notice.title = title.strip()
+
+    if "message" in data:
+        message = data["message"]
+
+        if not isinstance(message, str) or not message.strip():
+            return JsonResponse(
+                {"error": "Message cannot be empty"},
+                status=400
+            )
+
+        notice.message = message.strip()
+
+    notice.save()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Notice updated successfully",
+        "notice": {
+            "id": notice.id,
+            "title": notice.title,
+            "message": notice.message,
+            "created_by": notice.created_by.username,
+            "updated_at": notice.updated_at
+        }
+    })
+def test_update_notice(request):
+    return HttpResponse("""
+        <h2>Update Notice Test</h2>
+
+        <input id="notice_id" type="number" placeholder="Notice ID"><br><br>
+
+        <input id="title" placeholder="New Title"><br><br>
+
+        <textarea id="message" placeholder="New Message"></textarea>
+        <br><br>
+
+        <button onclick="updateNotice()">Update Notice</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function updateNotice() {
+                const noticeId = document.getElementById("notice_id").value;
+                const title = document.getElementById("title").value;
+                const message = document.getElementById("message").value;
+
+                const body = {};
+
+                if (title) body.title = title;
+                if (message) body.message = message;
+
+                const response = await fetch(
+                    `/admin/notices/${noticeId}/update/`,
+                    {
+                        method: "PUT",
+                        headers: {
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify(body)
+                    }
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@csrf_exempt
+@role_required("admin")
+def delete_notice(request, notice_id):
+    if request.method != "DELETE":
+        return JsonResponse(
+            {"error": "Only DELETE method is allowed"},
+            status=405
+        )
+
+    notice = get_object_or_404(Notice, id=notice_id)
+
+    notice_title = notice.title
+
+    notice.delete()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Notice deleted successfully",
+        "deleted_notice": {
+            "id": notice_id,
+            "title": notice_title
+        }
+    })
+def test_delete_notice(request):
+    return HttpResponse("""
+        <h2>Delete Notice Test</h2>
+
+        <input id="notice_id" type="number" placeholder="Notice ID">
+
+        <button onclick="deleteNotice()">Delete Notice</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function deleteNotice() {
+                const noticeId = document.getElementById("notice_id").value;
+
+                const response = await fetch(
+                    `/admin/notices/${noticeId}/delete/`,
+                    {
+                        method: "DELETE"
+                    }
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def search_notices(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    search = request.GET.get("search", "").strip()
+
+    notices = Notice.objects.select_related(
+        "created_by"
+    ).all()
+
+    if search:
+        notices = notices.filter(
+            Q(title__icontains=search) |
+            Q(message__icontains=search)
+        )
+
+    notice_list = []
+
+    for notice in notices.order_by("-created_at"):
+        notice_list.append({
+            "id": notice.id,
+            "title": notice.title,
+            "message": notice.message,
+            "created_by": notice.created_by.username,
+            "created_at": notice.created_at
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_notices": len(notice_list),
+        "notices": notice_list
+    })
+def test_search_notices(request):
+    return HttpResponse("""
+        <h2>Search Notices Test</h2>
+
+        <input id="search" placeholder="Search by title or message">
+
+        <button onclick="searchNotices()">Search</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function searchNotices() {
+                const search = document.getElementById("search").value;
+
+                const params = new URLSearchParams();
+
+                if (search) {
+                    params.append("search", search);
+                }
+
+                const response = await fetch(
+                    `/admin/notices/search/?${params.toString()}`
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def admin_dashboard(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    total_students = Student.objects.count()
+
+    total_teachers = UserProfile.objects.filter(
+        role="teacher",
+        status="approved"
+    ).count()
+
+    total_departments = Department.objects.count()
+
+    total_courses = Course.objects.count()
+
+    total_notices = Notice.objects.count()
+
+    pending_teachers = UserProfile.objects.filter(
+        role="teacher",
+        status="pending"
+    ).count()
+
+    return JsonResponse({
+        "success": True,
+        "dashboard": {
+            "total_students": total_students,
+            "total_teachers": total_teachers,
+            "total_departments": total_departments,
+            "total_courses": total_courses,
+            "total_notices": total_notices,
+            "pending_teachers": pending_teachers
+        }
+    })
+def test_admin_dashboard(request):
+    return HttpResponse("""
+        <h2>Admin Dashboard Test</h2>
+
+        <button onclick="loadDashboard()">Load Dashboard</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadDashboard() {
+                const response = await fetch("/admin/dashboard/");
                 const data = await response.json();
 
                 document.getElementById("result").textContent =
