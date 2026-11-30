@@ -10,7 +10,7 @@ from .models import Enrollment, Student, UserProfile, Teacher
 from django.db import transaction
 from datetime import date
 from django.db.models import Q
-from .models import Enrollment, Student, UserProfile, Teacher, Department
+from .models import Enrollment, Student, UserProfile, Teacher, Department, Course
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -1334,6 +1334,243 @@ def all_departments(request):
         "total_departments": departments.count(),
         "departments": department_list
     })
+
+
+@role_required("admin")
+def all_courses(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    courses = Course.objects.select_related(
+        "department"
+    ).all().order_by("course_code")
+
+    course_list = []
+
+    for course in courses:
+        course_list.append({
+            "id": course.id,
+            "course_code": course.course_code,
+            "title": course.title,
+            "credits": course.credits,
+            "semester": course.semester,
+            "department_id": course.department.id,
+            "department_name": course.department.name,
+            "department_code": course.department.code,
+            "description": course.description,
+            "instructor_name": course.instructor_name,
+            "instructor_email": course.instructor_email
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_courses": courses.count(),
+        "courses": course_list
+    })
+
+
+@role_required("admin")
+def course_details(request, course_id):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    try:
+        course = Course.objects.select_related(
+            "department"
+        ).get(id=course_id)
+
+    except Course.DoesNotExist:
+        return JsonResponse(
+            {"error": "Course not found"},
+            status=404
+        )
+
+    return JsonResponse({
+        "success": True,
+        "course": {
+            "id": course.id,
+            "course_code": course.course_code,
+            "title": course.title,
+            "credits": course.credits,
+            "semester": course.semester,
+            "department_id": course.department.id,
+            "department_name": course.department.name,
+            "department_code": course.department.code,
+            "description": course.description,
+            "instructor_name": course.instructor_name,
+            "instructor_email": course.instructor_email
+        }
+    })
+
+
+@csrf_exempt
+@role_required("admin")
+def update_course(request, course_id):
+    if request.method != "PUT":
+        return JsonResponse(
+            {"error": "Only PUT method is allowed"},
+            status=405
+        )
+
+    course = get_object_or_404(Course, id=course_id)
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    if "course_code" in data:
+        course_code = data["course_code"].strip().upper()
+
+        if not course_code:
+            return JsonResponse(
+                {"error": "Course code cannot be empty"},
+                status=400
+            )
+
+        if Course.objects.filter(
+            course_code=course_code
+        ).exclude(id=course_id).exists():
+            return JsonResponse(
+                {"error": "Course code already exists"},
+                status=400
+            )
+
+        course.course_code = course_code
+
+    if "title" in data:
+        title = data["title"].strip()
+
+        if not title:
+            return JsonResponse(
+                {"error": "Course title cannot be empty"},
+                status=400
+            )
+
+        course.title = title
+
+    if "credits" in data:
+        credits = data["credits"]
+
+        if (
+            isinstance(credits, bool)
+            or not isinstance(credits, int)
+            or credits <= 0
+        ):
+            return JsonResponse(
+                {"error": "Credits must be a positive integer"},
+                status=400
+            )
+
+        course.credits = credits
+
+    if "semester" in data:
+        semester = data["semester"]
+
+        if (
+            isinstance(semester, bool)
+            or not isinstance(semester, int)
+            or semester <= 0
+        ):
+            return JsonResponse(
+                {"error": "Semester must be a positive integer"},
+                status=400
+            )
+
+        course.semester = semester
+
+    if "department_id" in data:
+        try:
+            department_id = int(data["department_id"])
+
+            if department_id <= 0:
+                raise ValueError
+
+            department = Department.objects.get(
+                id=department_id,
+                status="active"
+            )
+
+        except (ValueError, TypeError, Department.DoesNotExist):
+            return JsonResponse(
+                {"error": "Active department not found"},
+                status=404
+            )
+
+        course.department = department
+
+    if "description" in data:
+        course.description = data["description"].strip()
+
+    if "instructor_name" in data:
+        instructor_name = data["instructor_name"].strip()
+
+        if not instructor_name:
+            return JsonResponse(
+                {"error": "Instructor name cannot be empty"},
+                status=400
+            )
+
+        course.instructor_name = instructor_name
+
+    if "instructor_email" in data:
+        course.instructor_email = data["instructor_email"].strip()
+
+    course.save()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Course updated successfully",
+        "course": {
+            "id": course.id,
+            "course_code": course.course_code,
+            "title": course.title,
+            "credits": course.credits,
+            "semester": course.semester,
+            "department_id": course.department.id,
+            "department_name": course.department.name,
+            "description": course.description,
+            "instructor_name": course.instructor_name,
+            "instructor_email": course.instructor_email
+        }
+    })
+
+
+@csrf_exempt
+@role_required("admin")
+def delete_course(request, course_id):
+    if request.method != "DELETE":
+        return JsonResponse(
+            {"error": "Only DELETE method is allowed"},
+            status=405
+        )
+
+    course = get_object_or_404(Course, id=course_id)
+
+    course_code = course.course_code
+    course_title = course.title
+
+    course.delete()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Course deleted successfully",
+        "deleted_course": {
+            "course_code": course_code,
+            "title": course_title
+        }
+    })
+
+
 def test_all_departments(request):
     return HttpResponse("""
         <h2>All Departments Test</h2>
@@ -1663,5 +1900,317 @@ def test_search_departments(request):
             document.getElementById('result').textContent =
                 await response.text();
         }
+        </script>
+    """)
+
+@csrf_exempt
+@role_required("admin")
+def create_course(request):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    course_code = data.get("course_code", "").strip().upper()
+    title = data.get("title", "").strip()
+    credits = data.get("credits")
+    semester = data.get("semester")
+    department_id = data.get("department_id")
+    description = data.get("description", "").strip()
+    instructor_name = data.get("instructor_name", "").strip()
+    instructor_email = data.get("instructor_email", "").strip()
+
+    if not all([
+        course_code,
+        title,
+        credits is not None,
+        semester is not None,
+        department_id,
+        instructor_name
+    ]):
+        return JsonResponse(
+            {"error": "All required fields must be provided"},
+            status=400
+        )
+
+    if (
+        isinstance(credits, bool)
+        or not isinstance(credits, int)
+        or credits <= 0
+    ):
+        return JsonResponse(
+            {"error": "Credits must be a positive integer"},
+            status=400
+        )
+
+    if (
+        isinstance(semester, bool)
+        or not isinstance(semester, int)
+        or semester <= 0
+    ):
+        return JsonResponse(
+            {"error": "Semester must be a positive integer"},
+            status=400
+        )
+
+    try:
+        department = Department.objects.get(
+            id=department_id,
+            status="active"
+        )
+    except (Department.DoesNotExist, ValueError, TypeError):
+        return JsonResponse(
+            {"error": "Active department not found"},
+            status=404
+        )
+
+    if Course.objects.filter(course_code=course_code).exists():
+        return JsonResponse(
+            {"error": "Course code already exists"},
+            status=400
+        )
+
+    course = Course.objects.create(
+        course_code=course_code,
+        title=title,
+        credits=credits,
+        semester=semester,
+        department=department,
+        description=description,
+        instructor_name=instructor_name,
+        instructor_email=instructor_email
+    )
+
+    return JsonResponse({
+        "success": True,
+        "message": "Course created successfully",
+        "course": {
+            "id": course.id,
+            "course_code": course.course_code,
+            "title": course.title,
+            "credits": course.credits,
+            "semester": course.semester,
+            "department": course.department.name,
+            "instructor_name": course.instructor_name,
+            "instructor_email": course.instructor_email
+        }
+    }, status=201)
+
+def test_create_course(request):
+    return HttpResponse("""
+        <h2>Create Course Test</h2>
+
+        <input id="course_code" placeholder="Course Code"><br><br>
+        <input id="title" placeholder="Course Title"><br><br>
+        <input id="credits" type="number" placeholder="Credits"><br><br>
+        <input id="semester" type="number" placeholder="Semester"><br><br>
+        <input id="department_id" type="number" placeholder="Department ID"><br><br>
+        <textarea id="description" placeholder="Description"></textarea><br><br>
+        <input id="instructor_name" placeholder="Instructor Name"><br><br>
+        <input id="instructor_email" type="email" placeholder="Instructor Email"><br><br>
+
+        <button onclick="createCourse()">Create Course</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            function createCourse() {
+                const data = {
+                    course_code: document.getElementById("course_code").value,
+                    title: document.getElementById("title").value,
+                    credits: Number(document.getElementById("credits").value),
+                    semester: Number(document.getElementById("semester").value),
+                    department_id: Number(document.getElementById("department_id").value),
+                    description: document.getElementById("description").value,
+                    instructor_name: document.getElementById("instructor_name").value,
+                    instructor_email: document.getElementById("instructor_email").value
+                };
+
+                fetch("/admin/courses/create/", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify(data)
+                })
+                .then(response => response.json())
+                .then(result => {
+                    document.getElementById("result").textContent =
+                        JSON.stringify(result, null, 2);
+                })
+                .catch(error => {
+                    document.getElementById("result").textContent = error;
+                });
+            }
+        </script>
+    """)
+
+def test_update_course(request):
+    return HttpResponse("""
+        <h2>Update Course Test</h2>
+
+        <input id="course_id" type="number" placeholder="Course ID"><br><br>
+        <textarea id="course_data" rows="12" cols="50">
+{
+    "title": "Advanced Data Structures",
+    "credits": 3,
+    "semester": 2
+}
+        </textarea><br><br>
+
+        <button onclick="updateCourse()">Update Course</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            function updateCourse() {
+                const courseId = document.getElementById("course_id").value;
+
+                let data;
+
+                try {
+                    data = JSON.parse(
+                        document.getElementById("course_data").value
+                    );
+                } catch (error) {
+                    document.getElementById("result").textContent =
+                        "Invalid JSON data";
+                    return;
+                }
+
+                fetch(`/admin/courses/${courseId}/update/`, {
+                    method: "PUT",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify(data)
+                })
+                .then(response => response.json())
+                .then(result => {
+                    document.getElementById("result").textContent =
+                        JSON.stringify(result, null, 2);
+                })
+                .catch(error => {
+                    document.getElementById("result").textContent = error;
+                });
+            }
+        </script>
+    """)
+
+def test_delete_course(request):
+    return HttpResponse("""
+        <h2>Delete Course Test</h2>
+
+        <input id="course_id" type="number" placeholder="Course ID">
+        <button onclick="deleteCourse()">Delete Course</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function deleteCourse() {
+                const courseId = document.getElementById("course_id").value;
+
+                const response = await fetch(
+                    `/admin/courses/${courseId}/delete/`,
+                    {
+                        method: "DELETE"
+                    }
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def search_courses(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    courses = Course.objects.select_related("department").all()
+
+    search = request.GET.get("search", "").strip()
+    department = request.GET.get("department", "").strip()
+    semester = request.GET.get("semester", "").strip()
+
+    if search:
+        courses = courses.filter(
+            Q(course_code__icontains=search) |
+            Q(title__icontains=search) |
+            Q(department__name__icontains=search) |
+            Q(instructor_name__icontains=search)
+        )
+
+    if department:
+        courses = courses.filter(department__id=department)
+
+    if semester:
+        courses = courses.filter(semester=semester)
+
+    course_list = []
+
+    for course in courses.order_by("course_code"):
+        course_list.append({
+            "id": course.id,
+            "course_code": course.course_code,
+            "title": course.title,
+            "credits": course.credits,
+            "semester": course.semester,
+            "department_name": course.department.name,
+            "instructor_name": course.instructor_name
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_courses": len(course_list),
+        "courses": course_list
+    })
+def test_search_courses(request):
+    return HttpResponse("""
+        <h2>Search & Filter Courses</h2>
+
+        <input id="search" placeholder="Search course">
+        <input id="department" type="number" placeholder="Department ID">
+        <input id="semester" type="number" placeholder="Semester">
+
+        <button onclick="searchCourses()">Search</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function searchCourses() {
+                const search = document.getElementById("search").value;
+                const department = document.getElementById("department").value;
+                const semester = document.getElementById("semester").value;
+
+                const params = new URLSearchParams();
+
+                if (search) params.append("search", search);
+                if (department) params.append("department", department);
+                if (semester) params.append("semester", semester);
+
+                const response = await fetch(
+                    `/admin/courses/search/?${params.toString()}`
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
         </script>
     """)
