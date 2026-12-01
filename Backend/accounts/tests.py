@@ -12,6 +12,33 @@ class StudentApiTests(TestCase):
         UserProfile.objects.create(user=self.user, role="admin")
         self.client.login(username="admin", password="test-password")
 
+    def test_student_detail_requires_authentication(self):
+        student = Student.objects.create(
+            name="Nadia",
+            student_id="S-103",
+            department="CSE",
+            semester=3,
+        )
+        self.client.logout()
+
+        response = self.client.get(f"/student/{student.student_id}/")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json(), {"error": "Please login first"})
+
+    def test_student_detail_returns_details_when_authenticated(self):
+        student = Student.objects.create(
+            name="Nadia",
+            student_id="S-104",
+            department="CSE",
+            semester=3,
+        )
+
+        response = self.client.get(f"/student/{student.student_id}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["student_id"], student.student_id)
+
     def test_create_and_filter_student(self):
         response = self.client.post(
             "/student/create/",

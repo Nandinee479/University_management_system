@@ -95,6 +95,7 @@ def role_required(*allowed_roles):
         return wrapper
     return decorator
 
+@login_required_api
 def student_detail(request, student_id):
     student = get_object_or_404(Student, student_id=student_id)
 
@@ -403,7 +404,7 @@ def student_courses(request, student_id):
             "title": course.title,
             "credits": course.credits,
             "semester": course.semester,
-            "department": course.department,
+            "department": course.department.name,
             "description": course.description,
             "instructor_name": course.instructor_name,
             "instructor_email": course.instructor_email,
@@ -2623,6 +2624,9 @@ def admin_dashboard(request):
         )
 
     total_students = Student.objects.count()
+    total_active_students = Student.objects.filter(
+        status="active"
+    ).count()
 
     total_teachers = UserProfile.objects.filter(
         role="teacher",
@@ -2644,11 +2648,15 @@ def admin_dashboard(request):
         "success": True,
         "dashboard": {
             "total_students": total_students,
+            "total_active_students": total_active_students,
             "total_teachers": total_teachers,
             "total_departments": total_departments,
             "total_courses": total_courses,
             "total_notices": total_notices,
-            "pending_teachers": pending_teachers
+            "pending_teachers": pending_teachers,
+            "attendance_rate": None,
+            "average_score": None,
+            "pass_rate": None,
         }
     })
 def test_admin_dashboard(request):
@@ -2662,6 +2670,270 @@ def test_admin_dashboard(request):
         <script>
             async function loadDashboard() {
                 const response = await fetch("/admin/dashboard/");
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def department_academic_summary(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    departments = Department.objects.all()
+
+    summary = []
+
+    for department in departments:
+        total_students = Student.objects.filter(
+            department=department.name
+        ).count()
+
+        total_teachers = Teacher.objects.filter(
+            department=department.name,
+            status="active",
+            user__userprofile__status="approved"
+        ).count()
+
+        total_courses = Course.objects.filter(
+            department=department
+        ).count()
+
+        summary.append({
+            "department": department.code,
+            "department_name": department.name,
+            "students": total_students,
+            "faculty": total_teachers,
+            "courses": total_courses,
+            "attendance": None,
+            "average_score": None,
+            "status": "No data"
+        })
+
+    return JsonResponse({
+        "success": True,
+        "total_departments": len(summary),
+        "summary": summary
+    })
+def test_department_summary(request):
+    return HttpResponse("""
+        <h2>Department Academic Summary Test</h2>
+
+        <button onclick="loadSummary()">Load Summary</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadSummary() {
+                const response = await fetch(
+                    "/admin/reports/department-summary/"
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def test_teacher_records(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    teachers = Teacher.objects.select_related("user").all().values(
+        "id",
+        "user_id",
+        "user__username",
+        "user__email",
+        "full_name",
+        "department",
+        "status"
+    )
+
+    return JsonResponse({
+        "teachers": list(teachers)
+    })
+@role_required("admin")
+def performance_trend(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    return JsonResponse({
+        "success": True,
+        "performance_trend": {
+            "available": False,
+            "message": "Exam and Result data is not available yet.",
+            "data": None
+        }
+    })
+def test_performance_trend(request):
+    return HttpResponse("""
+        <h2>Performance Trend Test</h2>
+
+        <button onclick="loadTrend()">Load Data</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadTrend() {
+                const response = await fetch(
+                    "/admin/reports/performance-trend/"
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def attendance_status(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    return JsonResponse({
+        "success": True,
+        "attendance_status": {
+            "available": False,
+            "message": "Attendance data is not available yet.",
+            "data": None
+        }
+    })
+def test_attendance_status(request):
+    return HttpResponse("""
+        <h2>Attendance Status Test</h2>
+
+        <button onclick="loadAttendance()">Load Data</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadAttendance() {
+                const response = await fetch(
+                    "/admin/reports/attendance-status/"
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def reports_overview(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    return JsonResponse({
+        "success": True,
+        "reports": {
+            "overview": {
+                "total_students": Student.objects.count(),
+                "active_students": Student.objects.filter(
+                    status="active"
+                ).count(),
+                "total_teachers": UserProfile.objects.filter(
+                    role="teacher",
+                    status="approved"
+                ).count(),
+                "total_departments": Department.objects.count(),
+                "total_courses": Course.objects.count(),
+            },
+            "performance_trend": None,
+            "attendance_status": None,
+            "average_score": None,
+            "pass_rate": None,
+            "message": "Attendance and Result data is not available yet."
+        }
+    })
+def test_reports_overview(request):
+    return HttpResponse("""
+        <h2>Reports Overview Test</h2>
+
+        <button onclick="loadReports()">Load Reports</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadReports() {
+                const response = await fetch(
+                    "/admin/reports/overview/"
+                );
+
+                const data = await response.json();
+
+                document.getElementById("result").textContent =
+                    JSON.stringify(data, null, 2);
+            }
+        </script>
+    """)
+@role_required("admin")
+def department_comparison(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    departments = Department.objects.all()
+
+    comparison = []
+
+    for department in departments:
+        comparison.append({
+            "department": department.code,
+            "students": Student.objects.filter(
+                department=department.name
+            ).count(),
+            "faculty": Teacher.objects.filter(
+                department=department.name,
+                status="active",
+                user__userprofile__status="approved"
+            ).count(),
+            "courses": Course.objects.filter(
+                department=department
+            ).count()
+        })
+
+    return JsonResponse({
+        "success": True,
+        "comparison": comparison
+    })
+
+def test_department_comparison(request):
+    return HttpResponse("""
+        <h2>Department Comparison Test</h2>
+
+        <button onclick="loadComparison()">Load Comparison</button>
+
+        <pre id="result"></pre>
+
+        <script>
+            async function loadComparison() {
+                const response = await fetch(
+                    "/admin/reports/department-comparison/"
+                );
+
                 const data = await response.json();
 
                 document.getElementById("result").textContent =
