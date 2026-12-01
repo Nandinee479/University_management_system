@@ -9,6 +9,7 @@ from django.views.decorators.csrf import csrf_exempt
 from .models import Enrollment, Student, UserProfile, Teacher
 from django.db import transaction
 from datetime import date
+from django.db.models import Q
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -814,6 +815,63 @@ def all_teachers(request):
         "total_teachers": len(teacher_list),
         "teachers": teacher_list
     })
+
+@role_required("admin")
+def search_teachers(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    teachers = Teacher.objects.filter(
+        user__userprofile__role="teacher",
+        user__userprofile__status="approved"
+    ).select_related("user", "user__userprofile")
+
+    search = request.GET.get("search", "").strip()
+    department = request.GET.get("department", "").strip()
+    designation = request.GET.get("designation", "").strip()
+    status = request.GET.get("status", "").strip()
+
+    if search:
+        teachers = teachers.filter(
+            Q(full_name__icontains=search) |
+            Q(email__icontains=search) |
+            Q(employee_id__icontains=search)
+        )
+
+    if department:
+        teachers = teachers.filter(
+            department__iexact=department
+        )
+
+    if designation:
+        teachers = teachers.filter(
+            designation__iexact=designation
+        )
+
+    if status:
+        teachers = teachers.filter(status=status)
+
+    teacher_list = []
+
+    for teacher in teachers:
+        teacher_list.append({
+            "username": teacher.user.username,
+            "full_name": teacher.full_name,
+            "email": teacher.email,
+            "employee_id": teacher.employee_id,
+            "department": teacher.department,
+            "designation": teacher.designation,
+            "status": teacher.status,
+        })
+
+    return JsonResponse({
+        "total_teachers": len(teacher_list),
+        "teachers": teacher_list
+    })
+
 @role_required("admin")
 def teacher_details(request, username):
     if request.method != "GET":

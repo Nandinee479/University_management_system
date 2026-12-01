@@ -23,6 +23,7 @@ urlpatterns = [
     path("admin/reject-teacher/<str:username>/", views.reject_teacher, name="reject_teacher"),
     path("test-reject-teacher/", views.test_reject_teacher, name="test_reject_teacher"),
     path("admin/teachers/", views.all_teachers, name="all_teachers"),
+    path("admin/teachers/search/", views.search_teachers, name="search_teachers"),
     path("admin/teachers/<str:username>/", views.teacher_details,name="teacher_details"),
     path("admin/teachers/<str:username>/update/", views.update_teacher, name="update_teacher"),
     path("test-update-teacher/", views.test_update_teacher, name="test_update_teacher"),
