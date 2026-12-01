@@ -1,0 +1,726 @@
+
+.reports-page {
+  width: 100%;
+  min-width: 0;
+  color: #172b4d;
+  padding: 0;
+}
+
+.reports-topline {
+  margin-bottom: 12px;
+}
+
+.academic-year-pill {
+  display: inline-block;
+  padding: 3px 12px;
+  border: 1px solid #acd0ff;
+  border-radius: 20px;
+  background: #eff6ff;
+  color: #1760f5;
+  font-size: 14px;
+}
+
+.updated-text {
+  margin-left: 12px;
+  color: #8497b5;
+  font-size: 14px;
+}
+
+.reports-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 22px;
+  margin-bottom: 30px;
+}
+
+.reports-title-area h1 {
+  margin: 0 0 6px;
+  color: #172b4d;
+  font-size: 25px;
+  font-weight: 700;
+}
+
+.reports-title-area p {
+  margin: 0;
+  color: #627996;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.reports-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.reports-controls select {
+  width: 220px;
+  height: 46px;
+  padding: 0 15px;
+  border: 1px solid #dce4ef;
+  border-radius: 11px;
+  outline: none;
+  background: white;
+  color: #172b4d;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.reports-controls select:focus {
+  border-color: #2160f5;
+}
+
+.export-report-btn {
+  min-width: 155px;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border: none;
+  border-radius: 11px;
+  background: #2160f5;
+  color: white;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.export-report-btn:hover {
+  background: #174ed0;
+}
+
+.export-report-btn span {
+  font-size: 20px;
+}
+
+.report-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-bottom: 26px;
+}
+
+.report-stat-card {
+  position: relative;
+  min-height: 210px;
+  padding: 25px;
+  border: 1px solid #e8edf4;
+  border-radius: 20px;
+  background: white;
+  box-shadow: 0 2px 4px rgba(20, 40, 70, 0.08);
+}
+
+.report-stat-icon {
+  width: 50px;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 15px;
+  font-size: 25px;
+}
+
+.stat-blue {
+  background: #eff6ff;
+  color: #2160ff;
+}
+
+.stat-green {
+  background: #eafbf4;
+  color: #00a879;
+}
+
+.stat-purple {
+  background: #f5f0ff;
+  color: #913dff;
+}
+
+.stat-orange {
+  background: #fff8e8;
+  color: #ed9400;
+}
+
+.report-change {
+  position: absolute;
+  top: 25px;
+  right: 25px;
+  padding: 3px 11px;
+  border: 1px solid #80edbf;
+  border-radius: 20px;
+  background: #effff7;
+  color: #009b69;
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.report-stat-card h2 {
+  margin: 22px 0 4px;
+  color: #172b4d;
+  font-size: 29px;
+  font-weight: 700;
+}
+
+.report-stat-card p {
+  margin: 0 0 6px;
+  color: #334b6c;
+  font-size: 16px;
+}
+
+.report-stat-card small {
+  color: #8497b5;
+  font-size: 14px;
+}
+
+.report-panel {
+  margin-bottom: 25px;
+  padding: 25px;
+  border: 1px solid #e8edf4;
+  border-radius: 20px;
+  background: white;
+  box-shadow: 0 2px 4px rgba(20, 40, 70, 0.08);
+}
+
+.report-panel-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 15px;
+  margin-bottom: 20px;
+}
+
+.report-panel-heading h3 {
+  margin: 0 0 7px;
+  color: #172b4d;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.report-panel-heading p {
+  margin: 0;
+  color: #8497b5;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.purple-pill {
+  padding: 3px 12px;
+  border: 1px solid #dfceff;
+  border-radius: 20px;
+  background: #f7f2ff;
+  color: #812bff;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.performance-panel {
+  min-height: 420px;
+}
+
+.performance-chart {
+  position: relative;
+  height: 300px;
+  padding-left: 45px;
+}
+
+.performance-y-labels {
+  position: absolute;
+  top: 0;
+  bottom: 28px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #8497b5;
+  font-size: 13px;
+}
+
+.performance-svg {
+  width: 100%;
+  height: 270px;
+  overflow: visible;
+}
+
+.chart-grid-line {
+  stroke: #e8edf5;
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.target-line {
+  stroke: #a8b8d0;
+  stroke-width: 1;
+  stroke-dasharray: 6 5;
+}
+
+.performance-x-labels {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 0 0 0;
+  color: #8497b5;
+  font-size: 13px;
+}
+
+.attendance-panel {
+  min-height: 390px;
+}
+
+.attendance-donut-area {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 0 20px;
+}
+
+.attendance-donut {
+  width: 190px;
+  height: 190px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  transform: rotate(-90deg);
+}
+
+.donut-center {
+  width: 135px;
+  height: 135px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  border-radius: 50%;
+  background: white;
+  transform: rotate(90deg);
+}
+
+.donut-center strong {
+  color: #172b4d;
+  font-size: 29px;
+}
+
+.donut-center span {
+  margin-top: 3px;
+  color: #8497b5;
+  font-size: 14px;
+}
+
+.attendance-legend {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  margin-top: 5px;
+}
+
+.attendance-legend-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  color: #627996;
+  font-size: 14px;
+}
+
+.attendance-legend-item span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.attendance-legend-item i {
+  width: 10px;
+  height: 10px;
+  display: inline-block;
+  border-radius: 50%;
+}
+
+.attendance-legend-item strong {
+  color: #172b4d;
+  font-size: 16px;
+}
+
+.department-chart-panel {
+  min-height: 390px;
+}
+
+.department-chart {
+  height: 255px;
+  display: flex;
+  gap: 12px;
+}
+
+.department-chart-y {
+  width: 25px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-bottom: 28px;
+  color: #8497b5;
+  font-size: 13px;
+  text-align: right;
+}
+
+.department-chart-content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.department-chart-grid {
+  position: absolute;
+  inset: 0 0 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.department-chart-grid div {
+  width: 100%;
+  border-top: 1px dashed #e8edf5;
+}
+
+.department-bars {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.department-bar-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.department-bar-pair {
+  height: calc(100% - 28px);
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+}
+
+.department-bar {
+  width: 25%;
+  max-width: 30px;
+  min-height: 0;
+  border-radius: 6px 6px 0 0;
+}
+
+.students-bar {
+  background: #347ff5;
+}
+
+.courses-bar {
+  background: #a47af5;
+}
+
+.department-bar-group > span {
+  height: 28px;
+  padding-top: 7px;
+  color: #8497b5;
+  font-size: 13px;
+}
+
+.department-chart-legend {
+  display: flex;
+  justify-content: center;
+  gap: 25px;
+  margin-top: 15px;
+  color: #627996;
+  font-size: 13px;
+}
+
+.department-chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.department-chart-legend i {
+  width: 11px;
+  height: 11px;
+  display: inline-block;
+  border-radius: 3px;
+}
+
+.students-key {
+  background: #347ff5;
+}
+
+.courses-key {
+  background: #a47af5;
+}
+
+.highlights-panel {
+  min-height: 320px;
+}
+
+.highlight-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  margin-top: 20px;
+}
+
+.highlight-icon {
+  width: 45px;
+  height: 45px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  font-size: 22px;
+}
+
+.green-highlight {
+  background: #eafbf4;
+  color: #00a879;
+}
+
+.blue-highlight {
+  background: #eff6ff;
+  color: #2160ff;
+}
+
+.orange-highlight {
+  background: #fff8e8;
+  color: #ed9400;
+}
+
+.highlight-item h4 {
+  margin: 0 0 5px;
+  color: #263e5e;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.highlight-item p {
+  margin: 0;
+  color: #8497b5;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.academic-summary-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.academic-summary-heading {
+  align-items: center;
+  padding: 25px 25px 15px;
+  margin: 0;
+}
+
+.department-count {
+  padding: 5px 12px;
+  border: 1px solid #dce4ef;
+  border-radius: 20px;
+  background: #f1f5f9;
+  color: #526984;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.academic-table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.academic-table {
+  width: 100%;
+  min-width: 850px;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.academic-table thead {
+  background: #f7f9fc;
+}
+
+.academic-table th {
+  padding: 16px 20px;
+  color: #627996;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.academic-table td {
+  padding: 18px 20px;
+  border-top: 1px solid #edf1f6;
+  color: #263e5e;
+  font-size: 15px;
+}
+
+.academic-table td:first-child {
+  width: 23%;
+}
+
+.academic-table td:first-child strong,
+.academic-table td:first-child span {
+  display: block;
+}
+
+.academic-table td:first-child strong {
+  margin-bottom: 4px;
+  color: #263e5e;
+  font-size: 15px;
+}
+
+.academic-table td:first-child span {
+  max-width: 175px;
+  color: #8497b5;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.attendance-cell {
+  min-width: 110px;
+}
+
+.attendance-cell > span {
+  display: block;
+  margin-bottom: 6px;
+  color: #263e5e;
+  font-size: 14px;
+}
+
+.attendance-progress {
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #edf1f6;
+}
+
+.attendance-progress div {
+  height: 100%;
+  border-radius: inherit;
+}
+
+.no-data {
+  color: #8497b5;
+  white-space: nowrap;
+}
+
+.status-pill {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 1px solid;
+  border-radius: 20px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.status-pill.monitor {
+  border-color: #ffd76b;
+  background: #fff9e8;
+  color: #d97700;
+}
+
+.status-pill.strong {
+  border-color: #83edc0;
+  background: #effff7;
+  color: #009b69;
+}
+
+.status-pill.pending {
+  border-color: #dce4ef;
+  background: #f1f5f9;
+  color: #526984;
+}
+
+@media (max-width: 1100px) {
+  .reports-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .reports-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .reports-controls select {
+    flex: 1;
+    min-width: 160px;
+  }
+}
+
+@media (max-width: 700px) {
+  .report-stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .reports-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .reports-controls select,
+  .export-report-btn {
+    width: 100%;
+  }
+
+  .report-panel {
+    padding: 18px;
+  }
+
+  .academic-summary-heading {
+    padding: 18px;
+  }
+
+  .attendance-donut {
+    width: 165px;
+    height: 165px;
+  }
+
+  .donut-center {
+    width: 118px;
+    height: 118px;
+  }
+
+  .attendance-legend {
+    gap: 5px;
+  }
+
+  .performance-chart {
+    height: 250px;
+    padding-left: 35px;
+  }
+
+  .performance-svg {
+    height: 220px;
+  }
+
+  .performance-x-labels {
+    font-size: 11px;
+  }
+
+  .department-chart {
+    height: 220px;
+  }
+
+  .department-bar {
+    width: 30%;
+  }
+
+  .highlight-item {
+    align-items: flex-start;
+  }
+
+  .desktop-break {
+    display: none;
+  }
+}

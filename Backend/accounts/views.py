@@ -3,6 +3,7 @@ from functools import wraps
 import json
 from django.contrib.auth import authenticate, login
 from django.contrib.auth.models import User
+from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
@@ -1227,6 +1228,13 @@ def create_department(request):
             status=400
         )
 
+    for field in ("name", "code", "description", "head_of_department"):
+        if not isinstance(data.get(field, ""), str):
+            return JsonResponse(
+                {"error": f"{field} must be a string"},
+                status=400
+            )
+
     name = data.get("name", "").strip()
     code = data.get("code", "").strip().upper()
     description = data.get("description", "").strip()
@@ -1659,6 +1667,19 @@ def update_department(request, department_id):
             status=400
         )
 
+    if not isinstance(data, dict):
+        return JsonResponse(
+            {"error": "JSON data must be an object"},
+            status=400
+        )
+
+    for field in ("name", "code", "description", "head_of_department", "status"):
+        if field in data and not isinstance(data[field], str):
+            return JsonResponse(
+                {"error": f"{field} must be a string"},
+                status=400
+            )
+
     if "name" in data:
         name = data["name"].strip()
 
@@ -1787,7 +1808,13 @@ def delete_department(request, department_id):
         id=department_id
     )
 
-    department.delete()
+    try:
+        department.delete()
+    except ProtectedError:
+        return JsonResponse(
+            {"error": "Department cannot be deleted because it has related courses"},
+            status=400
+        )
 
     return JsonResponse({
         "success": True,

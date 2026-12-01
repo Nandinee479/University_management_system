@@ -3,7 +3,7 @@ import json
 from django.contrib.auth.models import User
 from django.test import TestCase
 
-from .models import Student, Teacher, UserProfile
+from .models import Course, Department, Student, Teacher, UserProfile
 
 
 class StudentApiTests(TestCase):
@@ -212,3 +212,136 @@ class TeacherApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
+
+
+class DepartmentApiTests(TestCase):
+    def setUp(self):
+        admin = User.objects.create_user(
+            username="admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=admin,
+            role="admin",
+            status="approved",
+        )
+        self.department = Department.objects.create(
+            name="Existing Department",
+            code="EXIST",
+        )
+        self.client.login(username="admin", password="test-password")
+
+    def test_create_department_rejects_non_string_fields(self):
+        fields = ("name", "code", "description", "head_of_department")
+        invalid_values = (1, True, [], {}, None)
+
+        for field in fields:
+            for value in invalid_values:
+                with self.subTest(field=field, value=value):
+                    response = self.client.post(
+                        "/admin/departments/create/",
+                        data=json.dumps({field: value}),
+                        content_type="application/json",
+                    )
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(
+                        response.json(),
+                        {"error": f"{field} must be a string"},
+                    )
+
+    def test_update_department_rejects_non_object_json(self):
+        non_object_values = ([], "department", 1, True, None)
+
+        for value in non_object_values:
+            with self.subTest(value=value):
+                response = self.client.put(
+                    f"/admin/departments/{self.department.id}/update/",
+                    data=json.dumps(value),
+                    content_type="application/json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json(),
+                    {"error": "JSON data must be an object"},
+                )
+
+    def test_update_department_rejects_non_string_fields(self):
+        fields = (
+            "name",
+            "code",
+            "description",
+            "head_of_department",
+            "status",
+        )
+        invalid_values = (1, True, [], {}, None)
+
+        for field in fields:
+            for value in invalid_values:
+                with self.subTest(field=field, value=value):
+                    response = self.client.put(
+                        f"/admin/departments/{self.department.id}/update/",
+                        data=json.dumps({field: value}),
+                        content_type="application/json",
+                    )
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(
+                        response.json(),
+                        {"error": f"{field} must be a string"},
+                    )
+
+    def test_update_department_rejects_malformed_json(self):
+        response = self.client.put(
+            f"/admin/departments/{self.department.id}/update/",
+            data="{",
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "Invalid JSON data"})
+
+    def test_delete_department_succeeds_without_related_courses(self):
+        response = self.client.delete(
+            f"/admin/departments/{self.department.id}/delete/",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "success": True,
+                "message": "Department deleted successfully",
+            },
+        )
+        self.assertFalse(
+            Department.objects.filter(id=self.department.id).exists()
+        )
+
+    def test_delete_department_rejects_department_with_courses(self):
+        Course.objects.create(
+            course_code="EXIST-1",
+            title="Protected Course",
+            credits=3,
+            semester=1,
+            department=self.department,
+            instructor_name="Instructor",
+        )
+
+        response = self.client.delete(
+            f"/admin/departments/{self.department.id}/delete/",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(),
+            {
+                "error": (
+                    "Department cannot be deleted because it has related courses"
+                )
+            },
+        )
+        self.assertTrue(
+            Department.objects.filter(id=self.department.id).exists()
+        )
