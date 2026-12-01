@@ -3,7 +3,7 @@ import json
 from django.contrib.auth.models import User
 from django.test import TestCase
 
-from .models import Student, UserProfile
+from .models import Student, Teacher, UserProfile
 
 
 class StudentApiTests(TestCase):
@@ -93,3 +93,95 @@ class RegistrationApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(User.objects.filter(username="student-user").exists())
+
+    def test_register_teacher_creates_teacher_profile(self):
+        response = self.client.post(
+            "/register/",
+            data=json.dumps({
+                "username": "teacher-user",
+                "password": "test-password",
+                "role": "teacher",
+                "email": "teacher@example.com",
+                "full_name": "Test Teacher",
+                "phone": "123456789",
+                "gender": "other",
+                "employee_id": "T-100",
+                "department": "CSE",
+                "designation": "Lecturer",
+                "qualification": "MSc",
+                "experience": 3,
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            Teacher.objects.filter(
+                user__username="teacher-user",
+                employee_id="T-100",
+            ).exists()
+        )
+
+
+class TeacherApiTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.admin,
+            role="admin",
+            status="approved",
+        )
+        self.teacher_user = User.objects.create_user(
+            username="teacher",
+            email="old@example.com",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Old Name",
+            email="old@example.com",
+            phone="111",
+            gender="other",
+            employee_id="T-200",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+            experience=2,
+        )
+        self.client.login(username="admin", password="test-password")
+
+    def test_update_teacher(self):
+        response = self.client.put(
+            "/admin/teachers/teacher/update/",
+            data=json.dumps({
+                "full_name": "New Name",
+                "email": "new@example.com",
+                "experience": 5,
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.teacher.refresh_from_db()
+        self.teacher_user.refresh_from_db()
+        self.assertEqual(self.teacher.full_name, "New Name")
+        self.assertEqual(self.teacher.email, "new@example.com")
+        self.assertEqual(self.teacher.experience, 5)
+        self.assertEqual(self.teacher_user.email, "new@example.com")
+
+    def test_update_teacher_rejects_invalid_experience(self):
+        response = self.client.put(
+            "/admin/teachers/teacher/update/",
+            data=json.dumps({"experience": -1}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)

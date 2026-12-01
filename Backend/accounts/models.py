@@ -72,27 +72,77 @@ class UserProfile(models.Model):
         ("teacher", "Teacher"),
         ("student", "Student"),
     ]
-
-    
     STATUS_CHOICES = [
-    ("pending", "Pending"),
-    ("approved", "Approved"),
-    ("rejected", "Rejected"),
-]
-    status = models.CharField(
-    max_length=10,
-    choices=STATUS_CHOICES,
-    default="approved"
-)
+        ("pending", "Pending"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+    ]
 
     user = models.OneToOneField(User, on_delete=models.CASCADE)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default="approved",
+    )
     student = models.OneToOneField(
-    Student,
-    on_delete=models.SET_NULL,
-    null=True,
-    blank=True,
-    related_name="user_profile"
-)
+        Student,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="user_profile",
+    )
+
     def __str__(self):
         return f"{self.user.username} - {self.role}"
+
+class Teacher(models.Model):
+    GENDER_CHOICES = [
+        ("male", "Male"),
+        ("female", "Female"),
+        ("other", "Other"),
+    ]
+
+    STATUS_CHOICES = [
+        ("active", "Active"),
+        ("inactive", "Inactive"),
+    ]
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="teacher"
+    )
+
+    full_name = models.CharField(max_length=100)
+    email = models.EmailField()
+    phone = models.CharField(max_length=20)
+
+    date_of_birth = models.DateField(null=True, blank=True)
+    gender = models.CharField(
+        max_length=10,
+        choices=GENDER_CHOICES
+    )
+
+    employee_id = models.CharField(
+        max_length=30,
+        unique=True,
+        null=True,
+        blank=True
+    )
+
+    department = models.CharField(max_length=100)
+    designation = models.CharField(max_length=100)
+    qualification = models.CharField(max_length=150)
+    experience = models.PositiveIntegerField(default=0)
+
+    join_date = models.DateField(null=True, blank=True)
+
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default="active"
+    )
+
+    def __str__(self):
+        return self.full_name

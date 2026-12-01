@@ -1,13 +1,14 @@
-from functools import wraps
+from datetime import date
+from functools import wraps 
 import json
-
 from django.contrib.auth import authenticate, login
 from django.contrib.auth.models import User
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
-
-from .models import Enrollment, Student, UserProfile
+from .models import Enrollment, Student, UserProfile, Teacher
+from django.db import transaction
+from datetime import date
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -432,6 +433,17 @@ def register_user(request):
         password = data.get("password")
         role = data.get("role")
         student_id = data.get("student_id")
+        email = data.get("email")
+        full_name = data.get("full_name")
+        phone = data.get("phone")
+        date_of_birth = data.get("date_of_birth")
+        gender = data.get("gender")
+        employee_id = data.get("employee_id")
+        department = data.get("department")
+        designation = data.get("designation")
+        qualification = data.get("qualification")
+        experience = data.get("experience", 0)
+        join_date = data.get("join_date")
 
         if not username or not password or not role:
             return JsonResponse(
@@ -467,17 +479,76 @@ def register_user(request):
                     status=400
                 )
 
-        user = User.objects.create_user(
-            username=username,
-            password=password
-        )
+        if role == "teacher":
+            required_teacher_fields = [
+                full_name,
+                email,
+                phone,
+                gender,
+                department,
+                designation,
+                qualification,
+            ]
+            if not all(required_teacher_fields):
+                return JsonResponse(
+                    {"error": "All required teacher fields must be provided"},
+                    status=400
+                )
 
-        UserProfile.objects.create(
-            user=user,
-            role=role,
-            student=student,
-            status="pending"
-)
+            if gender not in ["male", "female", "other"]:
+                return JsonResponse(
+                    {"error": "Invalid gender"},
+                    status=400
+                )
+
+            if employee_id and Teacher.objects.filter(
+                employee_id=employee_id
+            ).exists():
+                return JsonResponse(
+                    {"error": "This employee ID already exists"},
+                    status=400
+                )
+
+            try:
+                experience = int(experience)
+                if experience < 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {"error": "Experience must be a non-negative integer"},
+                    status=400
+                )
+
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username,
+                email=email,
+                password=password
+            )
+
+            UserProfile.objects.create(
+                user=user,
+                role=role,
+                student=student,
+                status="pending"
+            )
+
+            if role == "teacher":
+                Teacher.objects.create(
+                    user=user,
+                    full_name=full_name,
+                    email=email,
+                    phone=phone,
+                    date_of_birth=date_of_birth or None,
+                    gender=gender,
+                    employee_id=employee_id or None,
+                    department=department,
+                    designation=designation,
+                    qualification=qualification,
+                    experience=experience,
+                    join_date=join_date or None,
+                )
+
         return JsonResponse({
             "success": True,
             "message": "Registration successful",
@@ -496,6 +567,7 @@ def test_register(request):
         <h2>Register Test</h2>
 
         <input id="username" placeholder="Username"><br><br>
+        <input id="email" type="email" placeholder="Email"><br><br>
 
         <input id="password" type="password" placeholder="Password"><br><br>
 
@@ -504,21 +576,72 @@ def test_register(request):
             <option value="teacher">Teacher</option>
         </select><br><br>
 
-        <input id="student_id" type="number" placeholder="Student ID"><br><br>
+        <div id="studentIdField">
+    <input id="student_id" type="text" placeholder="Student ID">
+</div><br>
+<div id="teacherFields" style="display:none;">
+
+    <input id="full_name" placeholder="Full Name"><br><br>
+
+    <input id="phone" type="text" placeholder="Phone"><br><br>
+
+    <input id="date_of_birth" type="date"><br><br>
+
+    <select id="gender">
+        <option value="">Select Gender</option>
+        <option value="male">Male</option>
+        <option value="female">Female</option>
+        <option value="other">Other</option>
+    </select><br><br>
+
+    <input id="employee_id" placeholder="Employee ID"><br><br>
+
+    <input id="department" placeholder="Department"><br><br>
+
+    <input id="designation" placeholder="Designation"><br><br>
+
+    <input id="qualification" placeholder="Qualification"><br><br>
+
+    <input id="experience" type="number" min="0" placeholder="Experience (Years)"><br><br>
+
+    <input id="join_date" type="date"><br><br>
+
+</div>
 
         <button onclick="registerUser()">Register</button>
         <pre id="result"></pre>
 
         <script>
+       document.getElementById('role').addEventListener('change', function() {
+    const studentField = document.getElementById('studentIdField');
+    const teacherFields = document.getElementById('teacherFields');
+
+    studentField.style.display =
+        this.value === 'student' ? 'block' : 'none';
+
+    teacherFields.style.display =
+        this.value === 'teacher' ? 'block' : 'none';
+});
         async function registerUser() {
             const response = await fetch('/register/', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({
                     username: document.getElementById('username').value,
+                    email: document.getElementById('email').value,
                     password: document.getElementById('password').value,
                     role: document.getElementById('role').value,
-                    student_id: document.getElementById('student_id').value
+                    student_id: document.getElementById('student_id').value,
+                    full_name: document.getElementById('full_name').value,
+                    phone: document.getElementById('phone').value,
+                    date_of_birth: document.getElementById('date_of_birth').value,
+                    gender: document.getElementById('gender').value,
+                    employee_id: document.getElementById('employee_id').value,
+                    department: document.getElementById('department').value,
+                    designation: document.getElementById('designation').value,
+                    qualification: document.getElementById('qualification').value,
+                    experience: document.getElementById('experience').value,
+                    join_date: document.getElementById('join_date').value
                 })
             });
 
@@ -618,22 +741,226 @@ def pending_teachers(request):
     teachers = UserProfile.objects.filter(
         role="teacher",
         status="pending"
-    ).select_related("user")
+    ).select_related("user", "user__teacher")
 
     teacher_list = []
 
     for profile in teachers:
-        teacher_list.append({
+        teacher_data = {
             "username": profile.user.username,
             "email": profile.user.email,
             "date_joined": profile.user.date_joined,
-            "status": profile.status
-        })
+            "status": profile.status,
+        }
+
+        try:
+            teacher = profile.user.teacher
+        except Teacher.DoesNotExist:
+            pass
+        else:
+            teacher_data.update({
+                "full_name": teacher.full_name,
+                "phone": teacher.phone,
+                "date_of_birth": teacher.date_of_birth,
+                "gender": teacher.gender,
+                "employee_id": teacher.employee_id,
+                "department": teacher.department,
+                "designation": teacher.designation,
+                "qualification": teacher.qualification,
+                "experience": teacher.experience,
+                "join_date": teacher.join_date,
+            })
+
+        teacher_list.append(teacher_data)
 
     return JsonResponse({
         "total_pending": len(teacher_list),
         "teachers": teacher_list
     })
+
+@role_required("admin")
+def all_teachers(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    teachers = Teacher.objects.filter(
+        user__userprofile__role="teacher",
+        user__userprofile__status="approved"
+    ).select_related("user", "user__userprofile")
+
+    teacher_list = []
+
+    for teacher in teachers:
+        teacher_list.append({
+            "username": teacher.user.username,
+            "full_name": teacher.full_name,
+            "email": teacher.email,
+            "phone": teacher.phone,
+            "date_of_birth": teacher.date_of_birth,
+            "gender": teacher.gender,
+            "employee_id": teacher.employee_id,
+            "department": teacher.department,
+            "designation": teacher.designation,
+            "qualification": teacher.qualification,
+            "experience": teacher.experience,
+            "join_date": teacher.join_date,
+            "status": teacher.status,
+        })
+
+    return JsonResponse({
+        "total_teachers": len(teacher_list),
+        "teachers": teacher_list
+    })
+@role_required("admin")
+def teacher_details(request, username):
+    if request.method != "GET":
+        return JsonResponse(
+            {"error": "Only GET method is allowed"},
+            status=405
+        )
+
+    teacher = get_object_or_404(
+        Teacher,
+        user__username=username,
+        user__userprofile__role="teacher",
+        user__userprofile__status="approved"
+    )
+
+    return JsonResponse({
+        "username": teacher.user.username,
+        "full_name": teacher.full_name,
+        "email": teacher.email,
+        "phone": teacher.phone,
+        "date_of_birth": teacher.date_of_birth,
+        "gender": teacher.gender,
+        "employee_id": teacher.employee_id,
+        "department": teacher.department,
+        "designation": teacher.designation,
+        "qualification": teacher.qualification,
+        "experience": teacher.experience,
+        "join_date": teacher.join_date,
+        "status": teacher.status,
+    })
+@csrf_exempt
+@role_required("admin")
+def update_teacher(request, username):
+    if request.method != "PUT":
+        return JsonResponse(
+            {"error": "Only PUT method is allowed"},
+            status=405
+        )
+
+    teacher = get_object_or_404(
+        Teacher,
+        user__username=username,
+        user__userprofile__role="teacher"
+    )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse(
+            {"error": "Invalid JSON data"},
+            status=400
+        )
+
+    allowed_fields = [
+        "full_name",
+        "email",
+        "phone",
+        "date_of_birth",
+        "gender",
+        "employee_id",
+        "department",
+        "designation",
+        "qualification",
+        "experience",
+        "join_date",
+        "status",
+    ]
+    updates = {key: value for key, value in data.items() if key in allowed_fields}
+
+    if "gender" in updates and updates["gender"] not in dict(Teacher.GENDER_CHOICES):
+        return JsonResponse({"error": "Invalid gender"}, status=400)
+
+    if "status" in updates and updates["status"] not in dict(Teacher.STATUS_CHOICES):
+        return JsonResponse({"error": "Invalid status"}, status=400)
+
+    if "experience" in updates:
+        try:
+            updates["experience"] = int(updates["experience"])
+            if updates["experience"] < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {"error": "Experience must be a non-negative integer"},
+                status=400
+            )
+
+    for field_name in ("date_of_birth", "join_date"):
+        if field_name in updates and updates[field_name] in ("", None):
+            updates[field_name] = None
+        elif field_name in updates:
+            try:
+                updates[field_name] = date.fromisoformat(updates[field_name])
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {"error": f"{field_name} must use YYYY-MM-DD format"},
+                    status=400
+                )
+
+    if "employee_id" in updates:
+        employee_id = updates["employee_id"] or None
+        if Teacher.objects.filter(employee_id=employee_id).exclude(pk=teacher.pk).exists():
+            return JsonResponse(
+                {"error": "This employee ID already exists"},
+                status=400
+            )
+        updates["employee_id"] = employee_id
+
+    with transaction.atomic():
+        for field_name in allowed_fields:
+            if field_name in updates:
+                setattr(teacher, field_name, updates[field_name])
+        teacher.save()
+
+        if "email" in updates:
+            teacher.user.email = updates["email"]
+            teacher.user.save(update_fields=["email"])
+
+    return JsonResponse({
+        "success": True,
+        "message": "Teacher updated successfully",
+        "username": teacher.user.username,
+    })
+
+@csrf_exempt
+@role_required("admin")
+def delete_teacher(request, username):
+    if request.method != "DELETE":
+        return JsonResponse(
+            {"error": "Only DELETE method is allowed"},
+            status=405
+        )
+
+    teacher = get_object_or_404(
+        Teacher,
+        user__username=username,
+        user__userprofile__role="teacher"
+    )
+
+    username = teacher.user.username
+    teacher.user.delete()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Teacher deleted successfully",
+        "username": username
+    })
+
 @csrf_exempt
 @role_required("admin")
 def approve_teacher(request, username):
@@ -666,14 +993,22 @@ def test_approve_teacher(request):
     return HttpResponse("""
         <h2>Approve Teacher Test</h2>
 
-        <button onclick="approveTeacher()">Approve Raihan</button>
+        <input id="username" placeholder="Enter teacher username">
+        <button onclick="approveTeacher()">Approve</button>
 
         <pre id="result"></pre>
 
         <script>
         async function approveTeacher() {
+            const username = document.getElementById('username').value.trim();
+
+            if (!username) {
+                alert('Please enter username');
+                return;
+            }
+
             const response = await fetch(
-                '/admin/approve-teacher/Raihan/',
+                '/admin/approve-teacher/' + encodeURIComponent(username) + '/',
                 { method: 'POST' }
             );
 
@@ -727,6 +1062,87 @@ def test_reject_teacher(request):
             const response = await fetch(
                 `/admin/reject-teacher/${encodeURIComponent(username)}/`,
                 { method: 'POST' }
+            );
+
+            document.getElementById('result').textContent =
+                await response.text();
+        }
+        </script>
+    """)
+
+def test_update_teacher(request):
+    return HttpResponse("""
+        <h2>Update Teacher Test</h2>
+
+        <input id="username" placeholder="Teacher Username">
+
+        <textarea id="data" rows="8" cols="50">
+{"phone": "01712345678", "designation": "Senior Lecturer"}
+        </textarea>
+
+        <br><br>
+        <button onclick="updateTeacher()">Update Teacher</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function updateTeacher() {
+            const username = document.getElementById('username').value.trim();
+
+            try {
+                const data = JSON.parse(
+                    document.getElementById('data').value
+                );
+
+                const response = await fetch(
+                    '/admin/teachers/' + encodeURIComponent(username) + '/update/',
+                    {
+                        method: 'PUT',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(data)
+                    }
+                );
+
+                document.getElementById('result').textContent =
+                    await response.text();
+
+            } catch (error) {
+                document.getElementById('result').textContent =
+                    error.message;
+            }
+        }
+        </script>
+    """)
+def test_delete_teacher(request):
+    return HttpResponse("""
+        <h2>Delete Teacher Test</h2>
+
+        <input id="username" placeholder="Teacher Username">
+
+        <br><br>
+
+        <button onclick="deleteTeacher()">Delete Teacher</button>
+
+        <pre id="result"></pre>
+
+        <script>
+        async function deleteTeacher() {
+            const username = document.getElementById('username').value.trim();
+
+            if (!username) {
+                alert('Please enter username');
+                return;
+            }
+
+            if (!confirm('Are you sure you want to delete this teacher?')) {
+                return;
+            }
+
+            const response = await fetch(
+                '/admin/teachers/' + encodeURIComponent(username) + '/delete/',
+                { method: 'DELETE' }
             );
 
             document.getElementById('result').textContent =

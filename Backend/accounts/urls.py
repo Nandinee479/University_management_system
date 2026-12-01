@@ -22,4 +22,10 @@ urlpatterns = [
     path("test-approve-teacher/", views.test_approve_teacher, name="test_approve_teacher"),
     path("admin/reject-teacher/<str:username>/", views.reject_teacher, name="reject_teacher"),
     path("test-reject-teacher/", views.test_reject_teacher, name="test_reject_teacher"),
+    path("admin/teachers/", views.all_teachers, name="all_teachers"),
+    path("admin/teachers/<str:username>/", views.teacher_details,name="teacher_details"),
+    path("admin/teachers/<str:username>/update/", views.update_teacher, name="update_teacher"),
+    path("test-update-teacher/", views.test_update_teacher, name="test_update_teacher"),
+    path("admin/teachers/<str:username>/delete/", views.delete_teacher, name="delete_teacher"),
+    path("test-delete-teacher/", views.test_delete_teacher, name="test_delete_teacher"),
 ]
