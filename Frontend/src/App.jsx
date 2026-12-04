@@ -6,9 +6,19 @@ const pageModules = import.meta.glob("./pages/*/*.jsx", {
   eager: true,
 });
 
-function getPageComponent(pageName) {
-  const folderName =
-    pageName === "Teacher Approvals" ? "TeacherApprovals" : pageName;
+function getPageComponent(pageName, role) {
+  if (role === "teacher" && pageName === "Dashboard") {
+    return pageModules["./pages/TeacherDashboard/TeacherDashboard.jsx"]?.default ?? null;
+  }
+  const folderMap = {
+    "Teacher Approvals": "TeacherApprovals",
+    "My Courses": "TeacherCourses",
+    "My Students": "TeacherStudents",
+    "Attendance": "TeacherAttendance",
+    "Results / Marks": "TeacherResults",
+    "Class Routine": "TeacherSchedule",
+  };
+  const folderName = folderMap[pageName] ?? pageName;
 
   const pagePath = `./pages/${folderName}/${folderName}.jsx`;
   return pageModules[pagePath]?.default ?? null;
@@ -29,7 +39,7 @@ const roles = {
   },
 };
 
-const menuItems = [
+const adminMenuItems = [
   { name: "Dashboard", icon: "⌂" },
   { name: "Students", icon: "♙" },
   { name: "Teachers", icon: "♧" },
@@ -38,6 +48,15 @@ const menuItems = [
   { name: "Courses", icon: "▤" },
   { name: "Notices", icon: "♧" },
   { name: "Reports", icon: "⚑" },
+];
+
+const teacherMenuItems = [
+  { name: "Dashboard", icon: "⌂" },
+  { name: "My Courses", icon: "▤" },
+  { name: "My Students", icon: "♙" },
+  { name: "Attendance", icon: "✓" },
+  { name: "Results / Marks", icon: "▥" },
+  { name: "Class Routine", icon: "◷" },
 ];
 
 function LoginPage({ onLogin }) {
@@ -62,11 +81,6 @@ function LoginPage({ onLogin }) {
     e.preventDefault();
 
     if (isLoading) {
-      return;
-    }
-
-    if (role !== "Admin") {
-      setError("Teacher and Student login are not available yet.");
       return;
     }
 
@@ -99,12 +113,12 @@ function LoginPage({ onLogin }) {
         return;
       }
 
-      if (data.role !== "admin") {
-        setError("This account does not have administrator access.");
+      if (!["admin", "teacher"].includes(data.role)) {
+        setError("This account does not have panel access.");
         return;
       }
 
-      onLogin();
+      onLogin(data.role);
     } catch {
       setError("Unable to connect to the server. Please try again.");
     } finally {
@@ -173,7 +187,7 @@ function LoginPage({ onLogin }) {
               <span>
                 {role === "Admin"
                   ? "Admin sign-in uses your university account credentials."
-                  : `${role} login is not available yet.`}
+                  : `${role} sign-in uses your university account credentials.`}
               </span>
             </div>
 
@@ -471,7 +485,8 @@ function DashboardListState({ message, error, onRetry }) {
   );
 }
 
-function Dashboard({ activePage, setActivePage, onLogout }) {
+function Dashboard({ activePage, setActivePage, onLogout, role }) {
+  const menuItems = role === "teacher" ? teacherMenuItems : adminMenuItems;
   const [search, setSearch] = useState("");
   const [dashboardData, setDashboardData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -487,7 +502,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
   const [noticesRetry, setNoticesRetry] = useState(0);
 
   useEffect(() => {
-    if (activePage !== "Dashboard") {
+    if (activePage !== "Dashboard" || role !== "admin") {
       return undefined;
     }
 
@@ -522,7 +537,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
   }, [activePage, dashboardRetry]);
 
   useEffect(() => {
-    if (activePage !== "Dashboard") {
+    if (activePage !== "Dashboard" || role !== "admin") {
       return undefined;
     }
 
@@ -558,7 +573,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
   }, [activePage, studentsRetry]);
 
   useEffect(() => {
-    if (activePage !== "Dashboard") {
+    if (activePage !== "Dashboard" || role !== "admin") {
       return undefined;
     }
 
@@ -637,7 +652,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
           </div>
         </div>
 
-        <div className="admin-label"><span />Administrator Panel</div>
+        <div className="admin-label"><span />{role === "teacher" ? "Teacher Panel" : "Administrator Panel"}</div>
         <div className="nav-label">NAVIGATION</div>
 
         <nav className="side-nav">
@@ -656,10 +671,10 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
 
         <div className="sidebar-bottom">
           <div className="profile-row">
-            <div className="avatar">SA</div>
+            <div className="avatar">{role === "teacher" ? "T" : "SA"}</div>
             <div>
-              <strong>System Administrator</strong>
-              <span>Administrator</span>
+              <strong>{role === "teacher" ? "Teacher" : "System Administrator"}</strong>
+              <span>{role === "teacher" ? "Teacher" : "Administrator"}</span>
             </div>
           </div>
           <button className="signout-button" onClick={onLogout}>
@@ -679,15 +694,15 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
               ♧<i />
             </button>
             <div className="top-profile">
-              <div className="avatar">SA</div>
+              <div className="avatar">{role === "teacher" ? "T" : "SA"}</div>
               <div>
-                <strong>System Administrator</strong>
-                <span>Administrator</span>
+                <strong>{role === "teacher" ? "Teacher" : "System Administrator"}</strong>
+                <span>{role === "teacher" ? "Teacher" : "Administrator"}</span>
               </div>
             </div>
           </div>
         </header>
-                {activePage === "Dashboard" ? (
+                {activePage === "Dashboard" && role === "admin" ? (
           <div className="dashboard-content">
             <div className="page-intro">
               <div>
@@ -930,7 +945,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
         ) : (
           <div className="dashboard-content">
             {(() => {
-              const PageComponent = getPageComponent(activePage);
+              const PageComponent = getPageComponent(activePage, role);
 
               return PageComponent ? (
                 <PageComponent />
@@ -956,10 +971,13 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
 
 function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [role, setRole] = useState("admin");
   const [activePage, setActivePage] = useState("Dashboard");
 
   const handleLogout = () => {
+    fetch("/logout/", { method: "POST", credentials: "include" }).catch(() => {});
     setIsLoggedIn(false);
+    setRole("admin");
     setActivePage("Dashboard");
   };
 
@@ -968,9 +986,13 @@ function App() {
       activePage={activePage}
       setActivePage={setActivePage}
       onLogout={handleLogout}
+      role={role}
     />
   ) : (
-    <LoginPage onLogin={() => setIsLoggedIn(true)} />
+    <LoginPage onLogin={(nextRole) => {
+      setRole(nextRole);
+      setIsLoggedIn(true);
+    }} />
   );
 }
 

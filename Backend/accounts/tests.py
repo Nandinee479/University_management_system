@@ -5,11 +5,13 @@ from django.contrib.auth.models import User
 from django.test import Client, TestCase
 
 from .models import (
+    Attendance,
     ClassSchedule,
     Course,
     Department,
     Enrollment,
     Notice,
+    Result,
     Student,
     Teacher,
     UserProfile,
@@ -1011,6 +1013,29 @@ class CourseApiTests(TestCase):
             instructor_email=payload["instructor_email"],
         )
 
+    def create_assignable_teacher(self, username, full_name, email, **overrides):
+        user = User.objects.create_user(
+            username=username,
+            password="test-password",
+            is_active=overrides.get("user_is_active", True),
+        )
+        UserProfile.objects.create(
+            user=user,
+            role="teacher",
+            status=overrides.get("profile_status", "approved"),
+        )
+        return Teacher.objects.create(
+            user=user,
+            full_name=full_name,
+            email=email,
+            phone="555-0101",
+            gender="female",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+            status=overrides.get("status", "active"),
+        )
+
     def test_course_endpoints_require_admin_role(self):
         course = self.create_course()
         endpoints = (
@@ -1079,6 +1104,7 @@ class CourseApiTests(TestCase):
             "description",
             "instructor_name",
             "instructor_email",
+            "assigned_teacher_id",
         }
         self.assertEqual(set(listed_course), expected_fields)
         self.assertEqual(detailed_course, listed_course)
@@ -1101,6 +1127,162 @@ class CourseApiTests(TestCase):
         )
         self.assertEqual(response.json()["course"]["description"], course.description)
         self.assertEqual(response.json()["course"]["instructor_email"], course.instructor_email)
+
+    def test_create_course_assigns_active_approved_teacher_and_syncs_instructor(self):
+        teacher = self.create_assignable_teacher(
+            "assigned-course-teacher",
+            "Assigned Teacher",
+            "assigned@example.com",
+        )
+        self.create_assignable_teacher(
+            "inactive-list-teacher",
+            "Inactive List Teacher",
+            "inactive-list@example.com",
+            status="inactive",
+        )
+        self.create_assignable_teacher(
+            "pending-list-teacher",
+            "Pending List Teacher",
+            "pending-list@example.com",
+            profile_status="pending",
+        )
+        teacher_payload = self.course_payload(
+            course_code="CSE390",
+            assigned_teacher_id=teacher.id,
+        )
+        teacher_payload.pop("instructor_name")
+        teacher_payload.pop("instructor_email")
+
+        response = self.client.post(
+            "/admin/courses/create/",
+            data=json.dumps(teacher_payload),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        course = Course.objects.get(course_code="CSE390")
+        self.assertEqual(course.assigned_teacher, teacher)
+        self.assertEqual(course.instructor_name, teacher.full_name)
+        self.assertEqual(course.instructor_email, teacher.email)
+        self.assertEqual(response.json()["course"]["assigned_teacher_id"], teacher.id)
+        teachers_response = self.client.get(
+            "/admin/teachers/search/?status=active&assignable=true"
+        )
+        self.assertEqual(teachers_response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in teachers_response.json()["teachers"]],
+            [teacher.id],
+        )
+        self.assertEqual(
+            teachers_response.json()["teachers"][0]["email"],
+            teacher.email,
+        )
+
+    def test_update_course_changes_and_clears_teacher_assignment(self):
+        first_teacher = self.create_assignable_teacher(
+            "first-course-teacher",
+            "First Teacher",
+            "first@example.com",
+        )
+        second_teacher = self.create_assignable_teacher(
+            "second-course-teacher",
+            "Second Teacher",
+            "second@example.com",
+        )
+        course = self.create_course()
+
+        assigned = self.client.put(
+            f"/admin/courses/{course.id}/update/",
+            data=json.dumps({"assigned_teacher_id": first_teacher.id}),
+            content_type="application/json",
+        )
+        self.assertEqual(assigned.status_code, 200)
+        course.refresh_from_db()
+        self.assertEqual(course.assigned_teacher, first_teacher)
+        self.assertEqual(course.instructor_name, first_teacher.full_name)
+        self.assertEqual(course.instructor_email, first_teacher.email)
+
+        changed = self.client.put(
+            f"/admin/courses/{course.id}/update/",
+            data=json.dumps({"assigned_teacher_id": second_teacher.id}),
+            content_type="application/json",
+        )
+        self.assertEqual(changed.status_code, 200)
+        course.refresh_from_db()
+        self.assertEqual(course.assigned_teacher, second_teacher)
+        self.assertEqual(course.instructor_name, second_teacher.full_name)
+        self.assertEqual(course.instructor_email, second_teacher.email)
+
+        cleared = self.client.put(
+            f"/admin/courses/{course.id}/update/",
+            data=json.dumps({"assigned_teacher_id": None}),
+            content_type="application/json",
+        )
+        self.assertEqual(cleared.status_code, 200)
+        course.refresh_from_db()
+        self.assertIsNone(course.assigned_teacher)
+        self.assertEqual(course.instructor_name, "")
+        self.assertEqual(course.instructor_email, "")
+
+    def test_course_assignment_rejects_missing_inactive_or_unapproved_teacher(self):
+        inactive_teacher = self.create_assignable_teacher(
+            "inactive-course-teacher",
+            "Inactive Teacher",
+            "inactive@example.com",
+            status="inactive",
+        )
+        pending_teacher = self.create_assignable_teacher(
+            "pending-course-teacher",
+            "Pending Teacher",
+            "pending@example.com",
+            profile_status="pending",
+        )
+        inactive_user_teacher = self.create_assignable_teacher(
+            "inactive-user-course-teacher",
+            "Inactive User Teacher",
+            "inactive-user@example.com",
+            user_is_active=False,
+        )
+        current_teacher = self.create_assignable_teacher(
+            "current-course-teacher",
+            "Current Teacher",
+            "current@example.com",
+        )
+        course = self.create_course()
+        course.assigned_teacher = current_teacher
+        course.save()
+
+        for teacher_id in (
+            999999,
+            inactive_teacher.id,
+            pending_teacher.id,
+            inactive_user_teacher.id,
+        ):
+            with self.subTest(teacher_id=teacher_id):
+                response = self.client.post(
+                    "/admin/courses/create/",
+                    data=json.dumps(self.course_payload(
+                        course_code=f"CSE{teacher_id}",
+                        assigned_teacher_id=teacher_id,
+                    )),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["field"], "assigned_teacher_id")
+
+                update_response = self.client.put(
+                    f"/admin/courses/{course.id}/update/",
+                    data=json.dumps({"assigned_teacher_id": teacher_id}),
+                    content_type="application/json",
+                )
+                self.assertEqual(update_response.status_code, 400)
+                self.assertEqual(
+                    update_response.json()["field"],
+                    "assigned_teacher_id",
+                )
+
+        course.refresh_from_db()
+        self.assertEqual(course.assigned_teacher, current_teacher)
 
     def test_update_course_updates_fields_and_returns_consistent_shape(self):
         course = self.create_course()
@@ -1758,6 +1940,148 @@ class NoticeApiTests(TestCase):
             HTTP_ORIGIN="http://localhost:5173",
         )
         self.assertEqual(create_with_token.status_code, 201)
+
+
+class TeacherPanelApiTests(TestCase):
+    def setUp(self):
+        self.department = Department.objects.create(
+            name="Computer Science", code="CSE", status="active"
+        )
+        self.teacher_user = User.objects.create_user(
+            username="teacher1", password="test-password"
+        )
+        UserProfile.objects.create(
+            user=self.teacher_user, role="teacher", status="approved"
+        )
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Nadia Rahman",
+            email="nadia@example.com",
+            phone="555-0100",
+            gender="female",
+            department="CSE",
+            designation="Assistant Professor",
+            qualification="MSc",
+            status="active",
+        )
+        self.course = Course.objects.create(
+            course_code="CSE101",
+            title="Programming",
+            credits=3,
+            semester=1,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+            assigned_teacher=self.teacher,
+        )
+        self.other_course = Course.objects.create(
+            course_code="CSE102",
+            title="Database",
+            credits=3,
+            semester=2,
+            department=self.department,
+            instructor_name="Other",
+            instructor_email="other@example.com",
+        )
+        self.student = Student.objects.create(
+            name="Student One", student_id="S-201", department="CSE",
+            semester=1, status="active", email="student@example.com"
+        )
+        Enrollment.objects.create(student=self.student, course=self.course)
+        self.client.login(username="teacher1", password="test-password")
+
+    def test_teacher_dashboard_and_course_isolation(self):
+        response = self.client.get("/teacher/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["my_courses_count"], 1)
+        self.assertEqual(response.json()["my_students_count"], 1)
+        courses = self.client.get("/teacher/courses/")
+        self.assertEqual(courses.status_code, 200)
+        self.assertEqual(courses.json()["total_courses"], 1)
+        denied = self.client.get(f"/teacher/courses/{self.other_course.id}/")
+        self.assertEqual(denied.status_code, 403)
+
+    def test_attendance_create_update_and_enrollment_validation(self):
+        payload = {
+            "course": self.course.id,
+            "date": "2026-12-20",
+            "records": [{"student_id": self.student.student_id, "status": "present"}],
+        }
+        created = self.client.post(
+            "/teacher/attendance/mark/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(created.status_code, 200)
+        record = Attendance.objects.get(student=self.student, course=self.course)
+        self.assertEqual(record.status, "present")
+
+        payload["records"][0]["status"] = "late"
+        updated = self.client.post(
+            "/teacher/attendance/mark/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        record.refresh_from_db()
+        self.assertEqual(record.status, "late")
+
+        payload["records"][0]["status"] = "invalid"
+        invalid = self.client.post(
+            "/teacher/attendance/mark/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_result_create_update_delete_and_summary(self):
+        payload = {
+            "course": self.course.id,
+            "student_id": self.student.student_id,
+            "exam_type": "Midterm",
+            "marks_obtained": 40,
+            "total_marks": 50,
+            "exam_date": "2026-12-20",
+        }
+        created = self.client.post(
+            "/teacher/results/create/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(created.status_code, 201)
+        result_id = created.json()["result"]["id"]
+        updated = self.client.put(
+            f"/teacher/results/{result_id}/update/",
+            data=json.dumps({
+                "exam_type": "Midterm",
+                "marks_obtained": 45,
+                "total_marks": 50,
+                "exam_date": "2026-12-20",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        summary = self.client.get("/teacher/results/summary/")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["average_score"], 90.0)
+        deleted = self.client.delete(
+            f"/teacher/results/{result_id}/delete/"
+        )
+        self.assertEqual(deleted.status_code, 200)
+
+    def test_pending_inactive_and_unassigned_rejections(self):
+        self.teacher.status = "inactive"
+        self.teacher.save()
+        response = self.client.get("/teacher/dashboard/")
+        self.assertEqual(response.status_code, 403)
+
+        self.teacher.status = "active"
+        self.teacher.save()
+        profile = self.teacher_user.userprofile
+        profile.status = "pending"
+        profile.save()
+        response = self.client.get("/teacher/dashboard/")
+        self.assertEqual(response.status_code, 403)
 
 
 class DashboardApiTests(TestCase):

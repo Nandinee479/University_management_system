@@ -47,6 +47,13 @@ class Course(models.Model):
     description = models.TextField(blank=True)
     instructor_name = models.CharField(max_length=100)
     instructor_email = models.EmailField(blank=True)
+    assigned_teacher = models.ForeignKey(
+        "Teacher",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_courses",
+    )
 
     def __str__(self):
         return f"{self.course_code} - {self.title}"
@@ -82,6 +89,74 @@ class Enrollment(models.Model):
 
     def __str__(self):
         return f"{self.student.student_id} - {self.course.course_code}"
+
+
+class Attendance(models.Model):
+    STATUS_CHOICES = [
+        ("present", "Present"),
+        ("absent", "Absent"),
+        ("late", "Late"),
+    ]
+
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name="attendance_records",
+    )
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name="attendance_records",
+    )
+    date = models.DateField()
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES)
+    marked_by = models.ForeignKey(
+        "Teacher",
+        on_delete=models.PROTECT,
+        related_name="marked_attendance",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "course", "date"],
+                name="unique_student_course_attendance_date",
+            )
+        ]
+
+
+class Result(models.Model):
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name="results",
+    )
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name="results",
+    )
+    exam_type = models.CharField(max_length=50)
+    marks_obtained = models.DecimalField(max_digits=7, decimal_places=2)
+    total_marks = models.DecimalField(max_digits=7, decimal_places=2)
+    exam_date = models.DateField()
+    created_by = models.ForeignKey(
+        "Teacher",
+        on_delete=models.PROTECT,
+        related_name="created_results",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student", "course", "exam_type", "exam_date"],
+                name="unique_student_course_exam_result",
+            )
+        ]
 
 class UserProfile(models.Model):
     ROLE_CHOICES = [

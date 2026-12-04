@@ -1,7 +1,7 @@
 from datetime import date
 from functools import wraps 
 import json
-from django.contrib.auth import authenticate, login, update_session_auth_hash
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.contrib.auth.password_validation import validate_password
@@ -709,6 +709,14 @@ def test_register(request):
     """)
 
 @csrf_exempt
+def logout_user(request):
+    if request.method != "POST":
+        return JsonResponse({"error": "Only POST method is allowed"}, status=405)
+    logout(request)
+    return JsonResponse({"success": True, "message": "Logout successful"})
+
+
+@csrf_exempt
 def login_user(request):
     if request.method != "POST":
         return JsonResponse(
@@ -852,6 +860,7 @@ def all_teachers(request):
 
     for teacher in teachers:
         teacher_list.append({
+            "id": teacher.id,
             "username": teacher.user.username,
             "full_name": teacher.full_name,
             "email": teacher.email,
@@ -1138,11 +1147,14 @@ def search_teachers(request):
 
     if status:
         teachers = teachers.filter(status=status)
+    if request.GET.get("assignable") == "true":
+        teachers = teachers.filter(status="active", user__is_active=True)
 
     teacher_list = []
 
     for teacher in teachers:
         teacher_list.append({
+            "id": teacher.id,
             "username": teacher.user.username,
             "full_name": teacher.full_name,
             "email": teacher.email,
@@ -1770,6 +1782,7 @@ def _validate_course_data(data, partial=False):
         "description",
         "instructor_name",
         "instructor_email",
+        "assigned_teacher_id",
     }
     required_fields = {
         "course_code",
@@ -1777,7 +1790,6 @@ def _validate_course_data(data, partial=False):
         "credits",
         "semester",
         "department_id",
-        "instructor_name",
     }
     string_fields = {
         "course_code",
@@ -1794,6 +1806,12 @@ def _validate_course_data(data, partial=False):
 
     if partial and not data:
         return None, _course_error(None, "At least one field must be provided")
+    if (
+        not partial
+        and "assigned_teacher_id" not in data
+        and not str(data.get("instructor_name", "")).strip()
+    ):
+        return None, _course_error("instructor_name", "This field is required")
 
     cleaned = {}
     field_order = (
@@ -1805,6 +1823,7 @@ def _validate_course_data(data, partial=False):
         "description",
         "instructor_name",
         "instructor_email",
+        "assigned_teacher_id",
     )
     for field in field_order:
         if field not in data:
@@ -1843,7 +1862,10 @@ def _validate_course_data(data, partial=False):
             cleaned[field] = value
             continue
 
-        if field in {"credits", "semester", "department_id"}:
+        if field in {"credits", "semester", "department_id", "assigned_teacher_id"}:
+            if field == "assigned_teacher_id" and value is None:
+                cleaned[field] = None
+                continue
             if isinstance(value, bool) or not isinstance(value, int):
                 return None, _course_error(field, "Must be an integer")
             if value <= 0:
@@ -1874,7 +1896,31 @@ def _serialize_course(course):
         "description": course.description,
         "instructor_name": course.instructor_name,
         "instructor_email": course.instructor_email,
+        "assigned_teacher_id": course.assigned_teacher_id,
     }
+
+
+def _get_assignable_teacher(teacher_id):
+    if teacher_id is None:
+        return None, None
+
+    try:
+        teacher = Teacher.objects.select_related(
+            "user",
+            "user__userprofile",
+        ).get(
+            id=teacher_id,
+            status="active",
+            user__is_active=True,
+            user__userprofile__role="teacher",
+            user__userprofile__status="approved",
+        )
+    except Teacher.DoesNotExist:
+        return None, _course_error(
+            "assigned_teacher_id",
+            "Select an existing active and approved teacher",
+        )
+    return teacher, None
 
 
 def _get_active_course_department(department_id):
@@ -1967,6 +2013,14 @@ def update_course(request, course_id):
         if error:
             return error
 
+    assigned_teacher = course.assigned_teacher
+    if "assigned_teacher_id" in cleaned:
+        assigned_teacher, error = _get_assignable_teacher(
+            cleaned["assigned_teacher_id"]
+        )
+        if error:
+            return error
+
     for field in (
         "course_code",
         "title",
@@ -1980,6 +2034,14 @@ def update_course(request, course_id):
             setattr(course, field, cleaned[field])
     if department is not None:
         course.department = department
+    if "assigned_teacher_id" in cleaned:
+        course.assigned_teacher = assigned_teacher
+        if assigned_teacher is not None:
+            course.instructor_name = assigned_teacher.full_name
+            course.instructor_email = assigned_teacher.email
+        else:
+            course.instructor_name = ""
+            course.instructor_email = ""
 
     try:
         with transaction.atomic():
@@ -2400,6 +2462,20 @@ def create_course(request):
     if error:
         return error
 
+    assigned_teacher = None
+    if "assigned_teacher_id" in cleaned:
+        assigned_teacher, error = _get_assignable_teacher(
+            cleaned["assigned_teacher_id"]
+        )
+        if error:
+            return error
+        if assigned_teacher is None:
+            cleaned["instructor_name"] = ""
+            cleaned["instructor_email"] = ""
+        else:
+            cleaned["instructor_name"] = assigned_teacher.full_name
+            cleaned["instructor_email"] = assigned_teacher.email
+
     course = Course(
         course_code=cleaned["course_code"],
         title=cleaned["title"],
@@ -2407,8 +2483,9 @@ def create_course(request):
         semester=cleaned["semester"],
         department=department,
         description=cleaned["description"],
-        instructor_name=cleaned["instructor_name"],
-        instructor_email=cleaned["instructor_email"],
+        instructor_name=cleaned.get("instructor_name", ""),
+        instructor_email=cleaned.get("instructor_email", ""),
+        assigned_teacher=assigned_teacher,
     )
     try:
         with transaction.atomic():

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import "./Courses.css";
+import {
+  getCourseAssignmentFields,
+  getCourseTeacherSelection,
+  normalizeAssignableTeachers,
+} from "./courseAssignment.js";
 
 const emptyForm = {
   code: "",
@@ -8,8 +13,9 @@ const emptyForm = {
   departmentId: "",
   credits: "3",
   semester: "1",
-  assigned: "",
-  instructorEmail: "",
+  assignedTeacherId: "",
+  assignedTeacherLabel: "",
+  assignedTeacherEmail: "",
 };
 
 const semesterOptions = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -49,7 +55,9 @@ function mapCourse(course) {
     semester: `Sem ${course.semester}`,
     semesterValue: course.semester,
     assigned: course.instructor_name || "",
-    instructorEmail: course.instructor_email || "",
+    assignedTeacherId: getCourseTeacherSelection(course),
+    assignedTeacherLabel: course.instructor_name || "",
+    assignedTeacherEmail: course.instructor_email || "",
   };
 }
 
@@ -71,6 +79,10 @@ function Courses() {
   const [departmentsLoading, setDepartmentsLoading] = useState(true);
   const [departmentsError, setDepartmentsError] = useState("");
   const [departmentRetry, setDepartmentRetry] = useState(0);
+  const [teachers, setTeachers] = useState([]);
+  const [teachersLoading, setTeachersLoading] = useState(true);
+  const [teachersError, setTeachersError] = useState("");
+  const [teacherRetry, setTeacherRetry] = useState(0);
   const [search, setSearch] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("All");
   const [semesterFilter, setSemesterFilter] = useState("All");
@@ -94,6 +106,9 @@ function Courses() {
   const activeDepartments = departments.filter(
     (department) => department.status === "active"
   );
+  const currentlyAssignedTeacherUnavailable =
+    form.assignedTeacherId &&
+    !teachers.some((teacher) => teacher.id === Number(form.assignedTeacherId));
   const departmentCount = departments.length;
   const semesterFilterOptions = [
     ...new Set([
@@ -144,6 +159,41 @@ function Courses() {
     loadDepartments();
     return () => controller.abort();
   }, [departmentRetry]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setTeachersLoading(true);
+    setTeachersError("");
+
+    async function loadTeachers() {
+      try {
+        const response = await fetch(
+          "/admin/teachers/search/?status=active&assignable=true",
+          {
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+        const data = await readApiResponse(response);
+        const availableTeachers = normalizeAssignableTeachers(data);
+        if (!controller.signal.aborted) {
+          setTeachers(availableTeachers);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setTeachersError(error.message || "Unable to load active teachers.");
+          setTeachers([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setTeachersLoading(false);
+        }
+      }
+    }
+
+    loadTeachers();
+    return () => controller.abort();
+  }, [teacherRetry]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -275,7 +325,9 @@ function Courses() {
       credits: String(course.credits),
       semester: String(course.semesterValue),
       assigned: course.assigned,
-      instructorEmail: course.instructorEmail,
+      assignedTeacherId: course.assignedTeacherId,
+      assignedTeacherLabel: course.assigned,
+      assignedTeacherEmail: course.assignedTeacherEmail,
     });
     setFormError("");
     setModalMode("edit");
@@ -307,7 +359,6 @@ function Courses() {
     if (
       !form.code.trim() ||
       !form.name.trim() ||
-      !form.assigned.trim() ||
       !form.departmentId
     ) {
       setFormError("Complete all required fields before saving.");
@@ -334,6 +385,17 @@ function Courses() {
       return;
     }
 
+    let assignmentFields;
+    try {
+      assignmentFields = getCourseAssignmentFields(
+        form.assignedTeacherId,
+        teachers
+      );
+    } catch (error) {
+      setFormError(error.message);
+      return;
+    }
+
     const payload = {
       course_code: form.code.trim(),
       title: form.name.trim(),
@@ -341,8 +403,7 @@ function Courses() {
       semester,
       department_id: departmentId,
       description: form.description.trim(),
-      instructor_name: form.assigned.trim(),
-      instructor_email: form.instructorEmail.trim(),
+      ...assignmentFields,
     };
 
     setIsSaving(true);
@@ -767,32 +828,59 @@ function Courses() {
                 </select>
               </label>
 
-              <label>
-                Instructor Email
-                <input
-                  type="email"
-                  maxLength="254"
-                  value={form.instructorEmail}
-                  onChange={(event) =>
-                    updateForm("instructorEmail", event.target.value)
-                  }
-                  placeholder="name@example.com"
-                  disabled={isSaving}
-                />
-              </label>
-
               <label className="course-assigned-field">
-                Assigned To
-                <input
-                  required
-                  maxLength="100"
-                  value={form.assigned}
+                Assigned Teacher
+                <select
+                  value={form.assignedTeacherId}
                   onChange={(event) =>
-                    updateForm("assigned", event.target.value)
+                    updateForm("assignedTeacherId", event.target.value)
                   }
-                  placeholder="Enter teacher name"
-                  disabled={isSaving}
-                />
+                  disabled={isSaving || teachersLoading || Boolean(teachersError)}
+                >
+                  <option value="">Unassigned</option>
+                  {currentlyAssignedTeacherUnavailable && (
+                    <option value={form.assignedTeacherId} disabled>
+                      {form.assignedTeacherLabel || "Current teacher"}{" "}
+                      {form.assignedTeacherEmail
+                        ? `(${form.assignedTeacherEmail}) `
+                        : ""}
+                      (not active or approved)
+                    </option>
+                  )}
+                  {teachers.map((teacher) => (
+                    <option key={teacher.id} value={String(teacher.id)}>
+                      {teacher.full_name} ({teacher.email})
+                    </option>
+                  ))}
+                </select>
+                {teachersLoading && (
+                  <small className="course-field-note" role="status">
+                    Loading active approved teachers...
+                  </small>
+                )}
+                {teachersError && (
+                  <small className="course-field-note" role="alert">
+                    {teachersError}{" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTeacherRetry((previous) => previous + 1)
+                      }
+                    >
+                      Retry
+                    </button>
+                  </small>
+                )}
+                {!teachersLoading && !teachersError && teachers.length === 0 && (
+                  <small className="course-field-note">
+                    No active, approved teachers are available. This course will remain unassigned.
+                  </small>
+                )}
+                {currentlyAssignedTeacherUnavailable && (
+                  <small className="course-field-note">
+                    Choose an active teacher or clear this inactive assignment.
+                  </small>
+                )}
               </label>
 
               {formError && (
@@ -814,7 +902,13 @@ function Courses() {
                 <button
                   type="submit"
                   className="course-save-btn"
-                  disabled={isSaving || departmentsLoading || Boolean(departmentsError)}
+                  disabled={
+                    isSaving ||
+                    departmentsLoading ||
+                    Boolean(departmentsError) ||
+                    teachersLoading ||
+                    Boolean(teachersError)
+                  }
                 >
                   {isSaving
                     ? "Saving..."

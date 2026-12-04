@@ -1,8 +1,25 @@
 from django.urls import path
 from . import views
+from . import teacher_views
 
 
 urlpatterns = [
+    path("teacher/dashboard/", teacher_views.teacher_dashboard, name="teacher_dashboard"),
+    path("teacher/courses/", teacher_views.teacher_courses, name="teacher_courses"),
+    path("teacher/courses/<int:course_id>/", teacher_views.teacher_course_detail, name="teacher_course_detail"),
+    path("teacher/students/", teacher_views.teacher_students, name="teacher_students"),
+    path("teacher/students/<str:student_id>/", teacher_views.teacher_student_detail, name="teacher_student_detail"),
+    path("teacher/attendance/", teacher_views.teacher_attendance, name="teacher_attendance"),
+    path("teacher/attendance/students/", teacher_views.teacher_attendance_students, name="teacher_attendance_students"),
+    path("teacher/attendance/mark/", teacher_views.teacher_attendance_mark, name="teacher_attendance_mark"),
+    path("teacher/attendance/history/", teacher_views.teacher_attendance_history, name="teacher_attendance_history"),
+    path("teacher/results/", teacher_views.teacher_results, name="teacher_results"),
+    path("teacher/results/create/", teacher_views.teacher_result_create, name="teacher_result_create"),
+    path("teacher/results/<int:result_id>/update/", teacher_views.teacher_result_update, name="teacher_result_update"),
+    path("teacher/results/<int:result_id>/delete/", teacher_views.teacher_result_delete, name="teacher_result_delete"),
+    path("teacher/results/summary/", teacher_views.teacher_result_summary, name="teacher_result_summary"),
+    path("teacher/schedule/", teacher_views.teacher_schedule, name="teacher_schedule"),
+    path("teacher/schedule/today/", teacher_views.teacher_schedule_today, name="teacher_schedule_today"),
     path('', views.hello, name='hello'),
     path('student/', views.student_info, name='student_info'),
     path('student/create/', views.create_student, name='create_student'),
@@ -15,6 +32,7 @@ urlpatterns = [
     path("register/", views.register_user, name="register_user"),
     path("test-register/", views.test_register, name="test_register"),
     path("login/", views.login_user, name="login_user"),
+    path("logout/", views.logout_user, name="logout_user"),
     path("test-login/", views.test_login, name="test_login"),
     path('test-update/', views.test_update_student, name='test_update_student'),
     path("admin/pending-teachers/", views.pending_teachers, name="pending_teachers"),
