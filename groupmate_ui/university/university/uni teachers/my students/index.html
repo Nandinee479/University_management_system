@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Students</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ===== Top bar ===== -->
+  <header class="topbar">
+    <div>
+      <h1 class="topbar-title">My Students</h1>
+      <p class="topbar-sub">University Management System · Academic Year 2024–2025</p>
+    </div>
+    <div class="topbar-right">
+      <button class="bell" aria-label="Notifications">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span class="bell-dot"></span>
+      </button>
+      <div class="topbar-user">
+        <div class="avatar avatar-sm">JO</div>
+        <div>
+          <p class="user-name">Mr. James Okafor</p>
+          <p class="user-role">Faculty</p>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+
+    <!-- ===== Heading ===== -->
+    <section>
+      <h2 class="page-title">My Students</h2>
+      <p class="page-sub">1 students enrolled in your courses</p>
+    </section>
+
+    <!-- ===== Filters ===== -->
+    <section class="card filters">
+      <label class="search">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input id="searchInput" type="text" placeholder="Search by name or student ID..." />
+      </label>
+      <select id="courseSelect" class="select" aria-label="Filter by course">
+        <option value="">All Courses</option>
+        <option value="EEE201">EEE201</option>
+        <option value="EEE301">EEE301</option>
+      </select>
+    </section>
+
+    <!-- ===== Students table ===== -->
+    <section class="card list">
+      <h3 class="list-title">1 Students</h3>
+
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>STUDENT</th>
+              <th>STUDENT ID</th>
+              <th>DEPARTMENT</th>
+              <th>SEMESTER</th>
+              <th>ENROLLED COURSES</th>
+              <th>STATUS</th>
+              <th>ACTIONS</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-courses="EEE201">
+              <td>
+                <div class="student">
+                  <div class="avatar avatar-md">AW</div>
+                  <div>
+                    <p class="student-name">Ava Williams</p>
+                    <p class="student-mail">a.williams@student.edu</p>
+                  </div>
+                </div>
+              </td>
+              <td><span class="mono-badge">U2024EEE001</span></td>
+              <td><span class="pill">EEE</span></td>
+              <td class="sem">Sem 2</td>
+              <td><span class="course-badge">EEE201</span></td>
+              <td><span class="status">Active</span></td>
+              <td>
+                <button class="icon-btn" aria-label="View student">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <button class="help" aria-label="Help">?</button>
+
+  <script>
+    // Simple search + course filter
+    const input = document.getElementById("searchInput");
+    const select = document.getElementById("courseSelect");
+    const rows = document.querySelectorAll(".table tbody tr");
+
+    function applyFilters() {
+      const q = input.value.trim().toLowerCase();
+      const course = select.value;
+      rows.forEach((row) => {
+        const text = row.textContent.toLowerCase();
+        const okText = !q || text.includes(q);
+        const okCourse = !course || row.dataset.courses.split(",").includes(course);
+        row.style.display = okText && okCourse ? "" : "none";
+      });
+    }
+    input.addEventListener("input", applyFilters);
+    select.addEventListener("change", applyFilters);
+  </script>
+
+</body>
+</html>

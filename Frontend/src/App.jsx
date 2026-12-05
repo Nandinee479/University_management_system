@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import "./App.css";
+import StudentPanel from "./pages/StudentPanel/StudentPanel.jsx";
+import StudentRegistration from "./pages/StudentRegistration/StudentRegistration.jsx";
 
 // Automatically load all pages from src/pages
 const pageModules = import.meta.glob("./pages/*/*.jsx", {
@@ -11,6 +13,7 @@ function getPageComponent(pageName, role) {
     return pageModules["./pages/TeacherDashboard/TeacherDashboard.jsx"]?.default ?? null;
   }
   const folderMap = {
+    "Student Approvals": "StudentApprovals",
     "Teacher Approvals": "TeacherApprovals",
     "My Courses": "TeacherCourses",
     "My Students": "TeacherStudents",
@@ -44,6 +47,7 @@ const adminMenuItems = [
   { name: "Students", icon: "♙" },
   { name: "Teachers", icon: "♧" },
   { name: "Teacher Approvals", icon: "✓" },
+  { name: "Student Approvals", icon: "✓" },
   { name: "Departments", icon: "▣" },
   { name: "Courses", icon: "▤" },
   { name: "Notices", icon: "♧" },
@@ -66,6 +70,7 @@ function LoginPage({ onLogin }) {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
 
   const currentRole = roles[role];
 
@@ -75,6 +80,7 @@ function LoginPage({ onLogin }) {
     setPassword("");
     setShowPassword(false);
     setError("");
+    setIsRegistering(false);
   };
 
   const handleLogin = async (e) => {
@@ -113,7 +119,7 @@ function LoginPage({ onLogin }) {
         return;
       }
 
-      if (!["admin", "teacher"].includes(data.role)) {
+      if (!["admin", "teacher", "student"].includes(data.role)) {
         setError("This account does not have panel access.");
         return;
       }
@@ -125,6 +131,10 @@ function LoginPage({ onLogin }) {
       setIsLoading(false);
     }
   };
+
+  if (isRegistering) {
+    return <StudentRegistration onBack={() => setIsRegistering(false)} />;
+  }
 
   return (
     <div className={`login-page ${currentRole.color}`}>
@@ -250,9 +260,17 @@ function LoginPage({ onLogin }) {
             </form>
 
             <div className="signup-section">
-              <p>New student or faculty member?</p>
-              <button type="button" className="signup-link" onClick={() => alert("Registration page coming soon!")}>
-                Create an account <span>›</span>
+              {role !== "Student" && (
+                <>
+                  <p>New student or faculty member?</p>
+                  <button type="button" className="signup-link" onClick={() => alert("Registration page coming soon!")}>
+                    Create an account <span>›</span>
+                  </button>
+                </>
+              )}
+              <p>{role === "Student" ? "New student?" : "Have a university Student ID?"}</p>
+              <button type="button" className="signup-link" onClick={() => setIsRegistering(true)}>
+                Create Student Account <span>›</span>
               </button>
             </div>
 
@@ -974,14 +992,20 @@ function App() {
   const [role, setRole] = useState("admin");
   const [activePage, setActivePage] = useState("Dashboard");
 
-  const handleLogout = () => {
-    fetch("/logout/", { method: "POST", credentials: "include" }).catch(() => {});
+  const resetLogin = () => {
     setIsLoggedIn(false);
     setRole("admin");
     setActivePage("Dashboard");
   };
 
-  return isLoggedIn ? (
+  const handleLogout = () => {
+    fetch("/logout/", { method: "POST", credentials: "include" }).catch(() => {});
+    resetLogin();
+  };
+
+  return isLoggedIn && role === "student" ? (
+    <StudentPanel onLogout={resetLogin} />
+  ) : isLoggedIn ? (
     <Dashboard
       activePage={activePage}
       setActivePage={setActivePage}

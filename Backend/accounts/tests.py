@@ -1,5 +1,5 @@
 import json
-from datetime import time
+from datetime import date, time
 
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
@@ -266,52 +266,828 @@ class StudentApiTests(TestCase):
 
 
 class RegistrationApiTests(TestCase):
+    def setUp(self):
+        self.department = Department.objects.create(
+            name="Computer Science",
+            code="CSE",
+        )
+
+    def student_payload(self, **overrides):
+        payload = {
+            "username": "student@example.com",
+            "email": "student@example.com",
+            "password": "Y7!mQ3vP9xK2",
+            "confirm_password": "Y7!mQ3vP9xK2",
+            "role": "student",
+            "full_name": "Registered Student",
+            "phone": "555-0101",
+            "date_of_birth": "2003-05-14",
+            "gender": "female",
+            "student_id": "S-200",
+            "department": "CSE",
+            "semester": 3,
+            "academic_year": "2025-2026",
+        }
+        payload.update(overrides)
+        return payload
+
+    def teacher_payload(self, **overrides):
+        payload = {
+            "username": "faculty@example.com",
+            "email": "faculty@example.com",
+            "password": "N4@fT8qL2xP7",
+            "confirm_password": "N4@fT8qL2xP7",
+            "role": "teacher",
+            "full_name": "Registered Faculty",
+            "phone": "555-0202",
+            "date_of_birth": "1985-07-12",
+            "gender": "other",
+            "employee_id": "T-100",
+            "department": "Computer Science",
+            "designation": "Lecturer",
+            "qualification": "MSc Computer Science",
+            "experience": 7,
+            "join_date": "2020-08-01",
+        }
+        payload.update(overrides)
+        return payload
+
+    def post_registration(self, payload):
+        return self.client.post(
+            "/register/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
     def test_register_student_by_student_id(self):
-        Student.objects.create(
-            name="Student",
+        student = Student.objects.create(
+            name="Roster Student",
             student_id="S-200",
             department="CSE",
         )
+        response = self.post_registration(self.student_payload())
 
-        response = self.client.post(
-            "/register/",
-            data=json.dumps({
-                "username": "student-user",
-                "password": "test-password",
-                "role": "student",
-                "student_id": "S-200",
-            }),
-            content_type="application/json",
-        )
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(User.objects.filter(username="student-user").exists())
+        self.assertTrue(response.json()["success"])
+        self.assertTrue(User.objects.get(username="student@example.com").check_password(
+            "Y7!mQ3vP9xK2"
+        ))
+        profile = UserProfile.objects.get(user__username="student@example.com")
+        self.assertEqual(profile.role, "student")
+        self.assertEqual(profile.status, "pending")
+        self.assertEqual(profile.student_id, student.id)
+        student.refresh_from_db()
+        self.assertEqual(student.name, "Registered Student")
+        self.assertEqual(student.email, "student@example.com")
+        self.assertEqual(student.phone, "555-0101")
+        self.assertEqual(student.date_of_birth, date(2003, 5, 14))
+        self.assertEqual(student.gender, "female")
+        self.assertEqual(student.department, "CSE")
+        self.assertEqual(student.semester, 3)
+        self.assertEqual(student.academic_year, "2025-2026")
+        self.assertNotIn("password", response.json())
 
     def test_register_teacher_creates_teacher_profile(self):
-        response = self.client.post(
-            "/register/",
-            data=json.dumps({
-                "username": "teacher-user",
-                "password": "test-password",
-                "role": "teacher",
-                "email": "teacher@example.com",
-                "full_name": "Test Teacher",
-                "phone": "123456789",
-                "gender": "other",
-                "employee_id": "T-100",
+        response = self.post_registration(self.teacher_payload())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["success"])
+        teacher = Teacher.objects.get(user__username="faculty@example.com")
+        profile = UserProfile.objects.get(user=teacher.user)
+        self.assertEqual(profile.role, "teacher")
+        self.assertEqual(profile.status, "pending")
+        self.assertEqual(teacher.full_name, "Registered Faculty")
+        self.assertEqual(teacher.email, "faculty@example.com")
+        self.assertEqual(teacher.phone, "555-0202")
+        self.assertEqual(teacher.date_of_birth, date(1985, 7, 12))
+        self.assertEqual(teacher.gender, "other")
+        self.assertEqual(teacher.employee_id, "T-100")
+        self.assertEqual(teacher.department, "CSE")
+        self.assertEqual(teacher.designation, "Lecturer")
+        self.assertEqual(teacher.qualification, "MSc Computer Science")
+        self.assertEqual(teacher.experience, 7)
+        self.assertEqual(teacher.join_date, date(2020, 8, 1))
+        self.assertTrue(teacher.user.check_password("N4@fT8qL2xP7"))
+
+    def test_registration_rejects_missing_required_fields(self):
+        response = self.post_registration({})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.json()["success"])
+        self.assertIn("error", response.json())
+        self.assertEqual(User.objects.count(), 0)
+
+    def test_registration_rejects_password_mismatch(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+
+        response = self.post_registration(
+            self.student_payload(confirm_password="different-password")
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Passwords do not match", response.json()["error"])
+        self.assertFalse(User.objects.filter(username="student@example.com").exists())
+
+    def test_registration_rejects_duplicate_username(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+        User.objects.create_user(username="student@example.com", password="SafePass!2045")
+
+        response = self.post_registration(self.student_payload())
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Username already exists", response.json()["error"])
+
+    def test_registration_rejects_duplicate_email(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+        User.objects.create_user(
+            username="existing-user",
+            email="student@example.com",
+            password="SafePass!2045",
+        )
+
+        response = self.post_registration(
+            self.student_payload(username="new-student-user")
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Email address is already in use", response.json()["error"])
+
+    def test_registration_rejects_already_linked_student_id(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+        self.assertEqual(
+            self.post_registration(self.student_payload()).status_code,
+            200,
+        )
+
+        response = self.post_registration(
+            self.student_payload(
+                username="another-student@example.com",
+                email="another-student@example.com",
+            )
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already linked", response.json()["error"])
+        self.assertEqual(Student.objects.filter(student_id="S-200").count(), 1)
+        self.assertFalse(
+            User.objects.filter(username="another-student@example.com").exists()
+        )
+
+    def test_registration_rejects_duplicate_employee_id_atomically(self):
+        existing_user = User.objects.create_user(
+            username="existing-faculty",
+            email="existing-faculty@example.com",
+            password="SafePass!2045",
+        )
+        Teacher.objects.create(
+            user=existing_user,
+            full_name="Existing Faculty",
+            email="existing-faculty@example.com",
+            phone="555-1111",
+            gender="other",
+            employee_id="T-100",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+
+        response = self.post_registration(self.teacher_payload())
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("employee ID already exists", response.json()["error"])
+        self.assertFalse(User.objects.filter(username="faculty@example.com").exists())
+
+    def test_registration_rejects_invalid_semester_and_department(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+
+        invalid_semester = self.post_registration(
+            self.student_payload(semester=0)
+        )
+        invalid_department = self.post_registration(
+            self.student_payload(
+                username="other-student@example.com",
+                email="other-student@example.com",
+                department="Unknown",
+            )
+        )
+
+        self.assertEqual(invalid_semester.status_code, 400)
+        self.assertIn("semester", invalid_semester.json()["error"])
+        self.assertEqual(invalid_department.status_code, 400)
+        self.assertIn("department", invalid_department.json()["error"].lower())
+
+    def test_student_cannot_login_until_admin_approves_registration(self):
+        Student.objects.create(name="Roster", student_id="S-200", department="CSE")
+        self.assertEqual(
+            self.post_registration(self.student_payload()).status_code,
+            200,
+        )
+        login_payload = {
+            "username": "student@example.com",
+            "password": "Y7!mQ3vP9xK2",
+        }
+
+        pending_login = self.client.post(
+            "/login/",
+            data=json.dumps(login_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(pending_login.status_code, 403)
+
+        admin = User.objects.create_user(username="registration-admin", password="SafePass!2045")
+        UserProfile.objects.create(user=admin, role="admin", status="approved")
+        admin_client = Client()
+        admin_client.force_login(admin)
+        approval = admin_client.post(
+            "/admin/approve-student/student@example.com/"
+        )
+        self.assertEqual(approval.status_code, 200)
+
+        approved_login = self.client.post(
+            "/login/",
+            data=json.dumps(login_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(approved_login.status_code, 200)
+        self.assertEqual(approved_login.json()["role"], "student")
+
+    def test_teacher_cannot_login_until_admin_approves_registration(self):
+        self.assertEqual(
+            self.post_registration(self.teacher_payload()).status_code,
+            200,
+        )
+        login_payload = {
+            "username": "faculty@example.com",
+            "password": "N4@fT8qL2xP7",
+        }
+        pending_login = self.client.post(
+            "/login/",
+            data=json.dumps(login_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(pending_login.status_code, 403)
+
+        admin = User.objects.create_user(username="teacher-registration-admin", password="SafePass!2045")
+        UserProfile.objects.create(user=admin, role="admin", status="approved")
+        admin_client = Client()
+        admin_client.force_login(admin)
+        approval = admin_client.post(
+            "/admin/approve-teacher/faculty@example.com/"
+        )
+        self.assertEqual(approval.status_code, 200)
+
+        approved_login = self.client.post(
+            "/login/",
+            data=json.dumps(login_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(approved_login.status_code, 200)
+        self.assertEqual(approved_login.json()["role"], "teacher")
+
+    def test_admin_can_list_approve_and_reject_pending_teachers(self):
+        first_registration = self.post_registration(self.teacher_payload())
+        second_registration = self.post_registration(
+            self.teacher_payload(
+                username="faculty-two@example.com",
+                email="faculty-two@example.com",
+                full_name="Second Registered Faculty",
+                employee_id="T-101",
+            )
+        )
+        self.assertEqual(first_registration.status_code, 200)
+        self.assertEqual(second_registration.status_code, 200)
+
+        approved_user = User.objects.get(username="faculty@example.com")
+        rejected_user = User.objects.get(username="faculty-two@example.com")
+        approved_profile = UserProfile.objects.get(user=approved_user)
+        rejected_profile = UserProfile.objects.get(user=rejected_user)
+        self.assertEqual(approved_profile.status, "pending")
+        self.assertEqual(rejected_profile.status, "pending")
+
+        admin = User.objects.create_user(
+            username="teacher-approval-admin",
+            password="SafePass!2045",
+        )
+        UserProfile.objects.create(
+            user=admin,
+            role="admin",
+            status="approved",
+        )
+        admin_client = Client()
+        admin_client.force_login(admin)
+
+        response = admin_client.get("/admin/pending-teachers/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total_pending"], 2)
+        teachers = {
+            teacher["username"]: teacher
+            for teacher in response.json()["teachers"]
+        }
+        teacher_data = teachers[approved_user.username]
+        self.assertEqual(teacher_data["full_name"], "Registered Faculty")
+        self.assertEqual(teacher_data["email"], "faculty@example.com")
+        self.assertEqual(teacher_data["phone"], "555-0202")
+        self.assertEqual(teacher_data["employee_id"], "T-100")
+        self.assertEqual(teacher_data["department"], "CSE")
+        self.assertEqual(teacher_data["designation"], "Lecturer")
+        self.assertEqual(teacher_data["qualification"], "MSc Computer Science")
+        self.assertEqual(teacher_data["experience"], 7)
+        self.assertEqual(teacher_data["join_date"], "2020-08-01")
+        self.assertEqual(teacher_data["status"], "pending")
+
+        response = admin_client.post(
+            f"/admin/approve-teacher/{approved_user.username}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        approved_profile.refresh_from_db()
+        self.assertEqual(approved_profile.status, "approved")
+
+        response = admin_client.post(
+            f"/admin/reject-teacher/{rejected_user.username}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        rejected_profile.refresh_from_db()
+        self.assertEqual(rejected_profile.status, "rejected")
+
+        response = admin_client.get("/admin/pending-teachers/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"total_pending": 0, "teachers": []})
+
+    def test_teacher_approval_endpoints_reject_non_admin_users(self):
+        registration = self.post_registration(self.teacher_payload())
+        self.assertEqual(registration.status_code, 200)
+        teacher_user = User.objects.get(username="faculty@example.com")
+        teacher_client = Client()
+        teacher_client.force_login(teacher_user)
+
+        self.assertEqual(
+            teacher_client.get("/admin/pending-teachers/").status_code,
+            403,
+        )
+        self.assertEqual(
+            teacher_client.post(
+                "/admin/approve-teacher/faculty@example.com/"
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            teacher_client.post(
+                "/admin/reject-teacher/faculty@example.com/"
+            ).status_code,
+            403,
+        )
+
+
+class StudentPanelApiTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="student-panel-admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.admin,
+            role="admin",
+            status="approved",
+        )
+
+        self.student = Student.objects.create(
+            name="Alex Student",
+            student_id="SP-100",
+            department="CSE",
+            email="alex@example.com",
+            semester=3,
+        )
+        self.student_user = User.objects.create_user(
+            username="alex-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+
+        self.other_student = Student.objects.create(
+            name="Sam Student",
+            student_id="SP-200",
+            department="EEE",
+            email="sam@example.com",
+            semester=2,
+        )
+        self.other_student_user = User.objects.create_user(
+            username="sam-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.other_student_user,
+            role="student",
+            status="approved",
+            student=self.other_student,
+        )
+
+        self.department = Department.objects.create(name="Computer Science", code="CSE")
+        self.teacher_user = User.objects.create_user(
+            username="student-panel-teacher",
+            password="test-password",
+        )
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Panel Teacher",
+            email="teacher@example.com",
+            phone="555-0100",
+            gender="other",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.course = Course.objects.create(
+            course_code="CSE301",
+            title="Data Structures",
+            credits=3,
+            semester=3,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+        )
+        Enrollment.objects.create(student=self.student, course=self.course)
+        Enrollment.objects.create(student=self.other_student, course=self.course)
+        ClassSchedule.objects.create(
+            course=self.course,
+            day="Monday",
+            start_time=time(10, 0),
+            end_time=time(11, 0),
+            room="A-101",
+        )
+        Attendance.objects.create(
+            student=self.student,
+            course=self.course,
+            date=date(2026, 12, 1),
+            status="present",
+            marked_by=self.teacher,
+        )
+        Attendance.objects.create(
+            student=self.other_student,
+            course=self.course,
+            date=date(2026, 12, 1),
+            status="absent",
+            marked_by=self.teacher,
+        )
+        Result.objects.create(
+            student=self.student,
+            course=self.course,
+            exam_type="Midterm",
+            marks_obtained="18.00",
+            total_marks="20.00",
+            exam_date=date(2026, 11, 20),
+            created_by=self.teacher,
+        )
+        Result.objects.create(
+            student=self.other_student,
+            course=self.course,
+            exam_type="Midterm",
+            marks_obtained="5.00",
+            total_marks="20.00",
+            exam_date=date(2026, 11, 20),
+            created_by=self.teacher,
+        )
+        self.notice = Notice.objects.create(
+            title="Exam schedule",
+            message="Exams begin next week.",
+            created_by=self.admin,
+        )
+        self.client.force_login(self.student_user)
+
+    def _create_student_profile(self, username, student_id, status):
+        student = Student.objects.create(
+            name=username,
+            student_id=student_id,
+            department="CSE",
+        )
+        user = User.objects.create_user(username=username, password="test-password")
+        profile = UserProfile.objects.create(
+            user=user,
+            role="student",
+            status=status,
+            student=student,
+        )
+        return user, profile
+
+    def test_student_panel_endpoints_require_authentication(self):
+        self.client.logout()
+        paths = [
+            "/student/me/",
+            "/student/dashboard/",
+            "/student/attendance/",
+            "/student/results/",
+            "/student/notices/",
+            f"/student/{self.student.student_id}/courses/",
+            "/admin/pending-students/",
+        ]
+
+        for path in paths:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.json(), {"error": "Please login first"})
+
+        for path in (
+            "/admin/approve-student/unknown/",
+            "/admin/reject-student/unknown/",
+        ):
+            with self.subTest(path=path):
+                response = self.client.post(path)
+                self.assertEqual(response.status_code, 401)
+
+    def test_student_panel_endpoints_require_approved_linked_student(self):
+        paths = [
+            "/student/me/",
+            "/student/dashboard/",
+            "/student/attendance/",
+            "/student/results/",
+            "/student/notices/",
+            f"/student/{self.student.student_id}/courses/",
+        ]
+
+        for status in ("pending", "rejected"):
+            user, _ = self._create_student_profile(
+                f"{status}-student",
+                f"SP-{status.upper()}",
+                status,
+            )
+            client = Client()
+            client.force_login(user)
+
+            for path in paths:
+                with self.subTest(status=status, path=path):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(
+                        response.json(),
+                        {"error": "Student account is not approved"},
+                    )
+
+    def test_student_panel_returns_only_own_data_and_enrolled_schedules(self):
+        profile_response = self.client.get("/student/me/")
+        self.assertEqual(profile_response.status_code, 200)
+        self.assertEqual(profile_response.json(), {
+            "success": True,
+            "student": {
+                "name": "Alex Student",
+                "student_id": "SP-100",
                 "department": "CSE",
-                "designation": "Lecturer",
-                "qualification": "MSc",
-                "experience": 3,
+                "semester": 3,
+                "status": "active",
+                "email": "alex@example.com",
+                "phone": "",
+                "gender": "",
+            },
+        })
+
+        dashboard_response = self.client.get("/student/dashboard/")
+        self.assertEqual(dashboard_response.status_code, 200)
+        dashboard = dashboard_response.json()
+        self.assertEqual(dashboard["enrolled_course_count"], 1)
+        self.assertEqual(dashboard["attendance_summary"], {
+            "total": 1,
+            "present": 1,
+            "absent": 0,
+            "late": 0,
+            "attendance_rate": 100.0,
+        })
+        self.assertEqual(dashboard["results_summary"], {
+            "total": 1,
+            "average_percentage": 90.0,
+        })
+        self.assertEqual(dashboard["recent_results"][0]["course_code"], "CSE301")
+        self.assertEqual(
+            [course["course_code"] for course in dashboard["courses"]],
+            ["CSE301"],
+        )
+
+        attendance_response = self.client.get("/student/attendance/")
+        self.assertEqual(attendance_response.status_code, 200)
+        attendance = attendance_response.json()
+        self.assertEqual(attendance["total_records"], 1)
+        self.assertEqual(attendance["attendance"][0]["status"], "present")
+        self.assertEqual(attendance["attendance"][0]["course_code"], "CSE301")
+
+        results_response = self.client.get("/student/results/")
+        self.assertEqual(results_response.status_code, 200)
+        results = results_response.json()
+        self.assertEqual(results["total_results"], 1)
+        self.assertEqual(results["results"][0]["marks_obtained"], "18.00")
+        self.assertEqual(results["results"][0]["percentage"], 90.0)
+        self.assertEqual(results["results"][0]["grade"], "A")
+
+        notices_response = self.client.get("/student/notices/")
+        self.assertEqual(notices_response.status_code, 200)
+        self.assertEqual(
+            notices_response.json()["notices"][0]["id"],
+            self.notice.id,
+        )
+
+        courses_response = self.client.get(
+            f"/student/{self.student.student_id}/courses/"
+        )
+        self.assertEqual(courses_response.status_code, 200)
+        self.assertEqual(
+            courses_response.json()[0]["schedules"],
+            [{
+                "day": "Monday",
+                "start_time": "10:00",
+                "end_time": "11:00",
+                "room": "A-101",
+            }],
+        )
+
+    def test_student_cannot_read_another_students_data(self):
+        detail_response = self.client.get(
+            f"/student/{self.other_student.student_id}/"
+        )
+        self.assertEqual(detail_response.status_code, 403)
+
+        courses_response = self.client.get(
+            f"/student/{self.other_student.student_id}/courses/"
+        )
+        self.assertEqual(courses_response.status_code, 403)
+
+        students_response = self.client.get("/student/")
+        self.assertEqual(students_response.status_code, 200)
+        self.assertEqual(
+            [student["student_id"] for student in students_response.json()],
+            [self.student.student_id],
+        )
+
+        attendance_response = self.client.get("/student/attendance/")
+        self.assertEqual(
+            [record["status"] for record in attendance_response.json()["attendance"]],
+            ["present"],
+        )
+        results_response = self.client.get("/student/results/")
+        self.assertEqual(
+            [result["marks_obtained"] for result in results_response.json()["results"]],
+            ["18.00"],
+        )
+
+    def test_admin_can_list_approve_and_reject_pending_students(self):
+        approved_user, approved_profile = self._create_student_profile(
+            "pending-approve",
+            "SP-300",
+            "pending",
+        )
+        rejected_user, rejected_profile = self._create_student_profile(
+            "pending-reject",
+            "SP-400",
+            "pending",
+        )
+        approved_profile.student.phone = "555-0123"
+        approved_profile.student.academic_year = "2025-2026"
+        approved_profile.student.save(update_fields=["phone", "academic_year"])
+        admin_client = Client()
+        admin_client.force_login(self.admin)
+
+        response = admin_client.get("/admin/pending-students/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total_pending"], 2)
+        approved_student_data = next(
+            student
+            for student in response.json()["students"]
+            if student["username"] == approved_user.username
+        )
+        self.assertEqual(approved_student_data["email"], approved_user.email)
+        self.assertEqual(approved_student_data["phone"], "555-0123")
+        self.assertEqual(approved_student_data["academic_year"], "2025-2026")
+        self.assertEqual(approved_student_data["status"], "pending")
+        self.assertEqual(
+            {student["username"] for student in response.json()["students"]},
+            {approved_user.username, rejected_user.username},
+        )
+
+        response = admin_client.post(
+            f"/admin/approve-student/{approved_user.username}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        approved_profile.refresh_from_db()
+        self.assertEqual(approved_profile.status, "approved")
+
+        response = admin_client.post(
+            f"/admin/reject-student/{rejected_user.username}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        rejected_profile.refresh_from_db()
+        self.assertEqual(rejected_profile.status, "rejected")
+
+    def test_student_approval_endpoints_are_admin_only(self):
+        self.assertEqual(
+            self.client.get("/admin/pending-students/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/admin/approve-student/alex-student/").status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/admin/reject-student/alex-student/").status_code,
+            403,
+        )
+
+    def test_student_panel_rejects_other_roles_and_unlinked_profiles(self):
+        admin_client = Client()
+        admin_client.force_login(self.admin)
+        admin_response = admin_client.get("/student/me/")
+        self.assertEqual(admin_response.status_code, 403)
+        self.assertEqual(
+            admin_response.json(),
+            {"error": "Approved student access required"},
+        )
+
+        unlinked_user = User.objects.create_user(
+            username="unlinked-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=unlinked_user,
+            role="student",
+            status="approved",
+        )
+        unlinked_client = Client()
+        unlinked_client.force_login(unlinked_user)
+        unlinked_response = unlinked_client.get("/student/me/")
+        self.assertEqual(unlinked_response.status_code, 403)
+        self.assertEqual(
+            unlinked_response.json(),
+            {"error": "Student profile not found"},
+        )
+
+        login_response = unlinked_client.post(
+            "/login/",
+            data=json.dumps({
+                "username": unlinked_user.username,
+                "password": "test-password",
             }),
             content_type="application/json",
         )
+        self.assertEqual(login_response.status_code, 403)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(
-            Teacher.objects.filter(
-                user__username="teacher-user",
-                employee_id="T-100",
-            ).exists()
+    def test_student_panel_read_endpoints_reject_other_methods(self):
+        response = self.client.post("/student/me/")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(
+            response.json(),
+            {"error": "Only GET method is allowed"},
+        )
+
+    def test_student_login_requires_approval_and_returns_student_role(self):
+        pending_user, pending_profile = self._create_student_profile(
+            "login-pending",
+            "SP-500",
+            "pending",
+        )
+        login_client = Client()
+        pending_response = login_client.post(
+            "/login/",
+            data=json.dumps({
+                "username": pending_user.username,
+                "password": "test-password",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(pending_response.status_code, 403)
+
+        rejected_user, _ = self._create_student_profile(
+            "login-rejected",
+            "SP-600",
+            "rejected",
+        )
+        rejected_response = login_client.post(
+            "/login/",
+            data=json.dumps({
+                "username": rejected_user.username,
+                "password": "test-password",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(rejected_response.status_code, 403)
+
+        admin_client = Client()
+        admin_client.force_login(self.admin)
+        admin_client.post(f"/admin/approve-student/{pending_user.username}/")
+        pending_profile.refresh_from_db()
+
+        approved_response = login_client.post(
+            "/login/",
+            data=json.dumps({
+                "username": pending_user.username,
+                "password": "test-password",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(approved_response.status_code, 200)
+        self.assertEqual(approved_response.json()["role"], "student")
+        self.assertEqual(
+            login_client.get("/student/me/").status_code,
+            200,
         )
 
 

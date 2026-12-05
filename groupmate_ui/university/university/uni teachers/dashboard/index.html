@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Faculty Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ===== Top bar ===== -->
+  <header class="topbar">
+    <div>
+      <h1 class="topbar-title">Dashboard</h1>
+      <p class="topbar-sub">University Management System · Academic Year 2024–2025</p>
+    </div>
+    <div class="topbar-right">
+      <button class="bell" aria-label="Notifications">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span class="bell-dot"></span>
+      </button>
+      <div class="topbar-user">
+        <div class="avatar avatar-sm">JO</div>
+        <div>
+          <p class="user-name">Mr. James Okafor</p>
+          <p class="user-role">Faculty</p>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+
+    <!-- ===== Profile ===== -->
+    <section class="profile">
+      <div class="avatar avatar-lg">JO</div>
+      <div>
+        <h2 class="profile-name">Mr. James Okafor</h2>
+        <p class="profile-role">Associate Professor · EEE Department</p>
+        <p class="profile-degree">MSc Electrical Engineering</p>
+      </div>
+    </section>
+
+    <!-- ===== Stat cards ===== -->
+    <section class="stats">
+      <article class="card stat">
+        <div class="stat-icon bg-blue">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">MY COURSES</p>
+          <p class="stat-value">2</p>
+          <p class="stat-note">Assigned courses</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-purple">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">MY STUDENTS</p>
+          <p class="stat-value">1</p>
+          <p class="stat-note">Across all courses</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-green">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">ATTENDANCE RATE</p>
+          <p class="stat-value">100%</p>
+          <p class="stat-note">2 records</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-orange">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">AVG. CLASS SCORE</p>
+          <p class="stat-value">77%</p>
+          <p class="stat-note">1 results recorded</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- ===== Attendance chart ===== -->
+    <section class="card panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Attendance by Course</h3>
+        <a href="../attendance/index.html" class="link">Manage</a>
+      </div>
+
+      <div class="chart">
+        <div class="chart-y">
+          <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+        </div>
+        <div class="chart-area">
+          <div class="chart-grid">
+            <i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <div class="chart-cols">
+            <div class="chart-col">
+              <div class="bar" style="height: 100%"></div>
+              <span class="chart-x">EEE201</span>
+            </div>
+            <div class="chart-col">
+              <div class="bar" style="height: 0%"></div>
+              <span class="chart-x">EEE301</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Today's schedule ===== -->
+    <section class="card panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Today's Schedule (Tuesday)</h3>
+        <a href="../class routine/index.html" class="link">Full Routine</a>
+      </div>
+      <p class="empty">No classes scheduled for today.</p>
+    </section>
+
+    <!-- ===== My courses ===== -->
+    <section class="card panel">
+      <div class="panel-head">
+        <h3 class="panel-title">My Courses</h3>
+        <a href="../my course/index.html" class="link">View All</a>
+      </div>
+
+      <div class="courses">
+        <article class="course course-active">
+          <div class="course-top">
+            <span class="code">EEE201</span>
+            <span class="credit">3 cr</span>
+          </div>
+          <h4 class="course-name">Circuit Analysis</h4>
+          <p class="course-meta">1 students · 100% attendance</p>
+        </article>
+
+        <article class="course">
+          <div class="course-top">
+            <span class="code">EEE301</span>
+            <span class="credit">3 cr</span>
+          </div>
+          <h4 class="course-name">Digital Electronics</h4>
+          <p class="course-meta">0 students · 0% attendance</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ===== Recent marks ===== -->
+    <section class="card panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Recent Marks Entered</h3>
+        <a href="../result/index.html" class="link">View All</a>
+      </div>
+
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>STUDENT</th>
+              <th>COURSE</th>
+              <th>EXAM TYPE</th>
+              <th>MARKS</th>
+              <th>GRADE</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div class="student">
+                  <div class="avatar avatar-xs">AW</div>
+                  <span>Ava Williams</span>
+                </div>
+              </td>
+              <td>EEE201</td>
+              <td><span class="pill">Midterm</span></td>
+              <td><strong>77</strong><span class="muted">/100</span></td>
+              <td><span class="pill">B</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <button class="help" aria-label="Help">?</button>
+
+</body>
+</html>

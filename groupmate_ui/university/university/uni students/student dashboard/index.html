@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Student Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ===== Top bar ===== -->
+  <header class="topbar">
+    <div>
+      <h1 class="topbar-title">Dashboard</h1>
+      <p class="topbar-sub">University Management System · Academic Year 2024–2025</p>
+    </div>
+    <div class="topbar-right">
+      <button class="bell" aria-label="Notifications">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span class="bell-dot"></span>
+      </button>
+      <div class="topbar-user">
+        <div class="avatar avatar-sm">ER</div>
+        <div>
+          <p class="user-name">Emma Richardson</p>
+          <p class="user-role">Student</p>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+
+    <!-- ===== Welcome banner ===== -->
+    <section class="banner">
+      <div class="avatar avatar-lg">ER</div>
+      <div>
+        <h2 class="banner-title">Welcome back, Emma!</h2>
+        <p class="banner-line">U2023CSE001 · CSE · Semester 3</p>
+        <p class="banner-year">Academic Year 2024–2025</p>
+      </div>
+    </section>
+
+    <!-- ===== Stat cards ===== -->
+    <section class="stats">
+      <article class="card stat">
+        <div class="stat-icon bg-blue">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">ENROLLED COURSES</p>
+          <p class="stat-value">3</p>
+          <p class="stat-note">9 total credits</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-pink">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">ATTENDANCE RATE</p>
+          <p class="stat-value">71%</p>
+          <p class="stat-note">Below minimum</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-purple">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">AVERAGE SCORE</p>
+          <p class="stat-value">87%</p>
+          <p class="stat-note">4 results recorded</p>
+        </div>
+      </article>
+
+      <article class="card stat">
+        <div class="stat-icon bg-orange">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>
+        </div>
+        <div>
+          <p class="stat-label">CLASSES TODAY</p>
+          <p class="stat-value">1</p>
+          <p class="stat-note">Tuesday</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- ===== Attendance overview ===== -->
+    <section class="card panel">
+      <h3 class="panel-title">Attendance Overview</h3>
+
+      <div class="gauge">
+        <svg viewBox="0 0 200 112" width="190" height="106" aria-hidden="true">
+          <!-- track -->
+          <path d="M 22 100 A 78 78 0 0 1 178 100" pathLength="100" fill="none" stroke="#fde2e4" stroke-width="26" stroke-linecap="round" />
+          <!-- value: change the first number (71) to your attendance %. Use "100 100" to look like the full red arc in your screenshot -->
+          <path id="gaugeValue" d="M 22 100 A 78 78 0 0 1 178 100" pathLength="100" fill="none" stroke="#dc2626" stroke-width="26" stroke-linecap="round" stroke-dasharray="71 100" />
+        </svg>
+        <p class="gauge-value">71%</p>
+        <p class="gauge-note">Below 75% minimum</p>
+      </div>
+
+      <div class="att-counts">
+        <div><strong class="c-green">5</strong><span>Present</span></div>
+        <div><strong class="c-red">1</strong><span>Absent</span></div>
+        <div><strong class="c-orange">1</strong><span>Late</span></div>
+      </div>
+    </section>
+
+    <!-- ===== Recent results ===== -->
+    <section class="card panel">
+      <h3 class="panel-title">Recent Results</h3>
+
+      <div class="results">
+        <article class="result">
+          <div class="grade">A+</div>
+          <div class="result-info">
+            <p class="result-title">Data Structures &amp; Algorithms</p>
+            <p class="result-meta">Quiz · CSE301 · 2024-09-05</p>
+          </div>
+          <div class="result-score">
+            <p class="marks"><strong>18</strong>/20</p>
+            <div class="progress"><i style="width: 90%"></i></div>
+          </div>
+          <span class="pct pct-green">90%</span>
+        </article>
+
+        <article class="result">
+          <div class="grade">A+</div>
+          <div class="result-info">
+            <p class="result-title">Software Engineering</p>
+            <p class="result-meta">Midterm · CSE401 · 2024-08-22</p>
+          </div>
+          <div class="result-score">
+            <p class="marks"><strong>92</strong>/100</p>
+            <div class="progress"><i style="width: 92%"></i></div>
+          </div>
+          <span class="pct pct-green">92%</span>
+        </article>
+
+        <article class="result result-hl">
+          <div class="grade">B</div>
+          <div class="result-info">
+            <p class="result-title">Database Management Systems</p>
+            <p class="result-meta">Midterm · CSE302 · 2024-08-21</p>
+          </div>
+          <div class="result-score">
+            <p class="marks"><strong>79</strong>/100</p>
+            <div class="progress"><i style="width: 79%"></i></div>
+          </div>
+          <span class="pct pct-blue">79%</span>
+        </article>
+
+        <article class="result">
+          <div class="grade">A</div>
+          <div class="result-info">
+            <p class="result-title">Data Structures &amp; Algorithms</p>
+            <p class="result-meta">Midterm · CSE301 · 2024-08-20</p>
+          </div>
+          <div class="result-score">
+            <p class="marks"><strong>87</strong>/100</p>
+            <div class="progress"><i style="width: 87%"></i></div>
+          </div>
+          <span class="pct pct-green">87%</span>
+        </article>
+      </div>
+    </section>
+
+    <!-- ===== Classes today + Notices ===== -->
+    <section class="two-col">
+
+      <div class="card panel">
+        <h3 class="panel-title">Classes Today (Tuesday)</h3>
+        <article class="class-item">
+          <div class="class-time">11:00</div>
+          <div class="class-info">
+            <p class="class-title">Database Management Systems</p>
+            <p class="class-meta">CSE302 · Room B-205</p>
+            <p class="class-teacher">Dr. Sarah Mitchell</p>
+          </div>
+          <span class="class-end">12:30</span>
+        </article>
+      </div>
+
+      <div class="card panel">
+        <h3 class="panel-title">Recent Notices</h3>
+        <div class="notices">
+          <article class="notice">
+            <p class="notice-top"><span class="tag tag-blue">Exam</span><span class="notice-date">2024-09-14</span></p>
+            <p class="notice-title">Mid-Semester Examinations Schedule Released</p>
+          </article>
+          <article class="notice">
+            <p class="notice-top"><span class="tag tag-green">Holiday</span><span class="notice-date">2024-09-12</span></p>
+            <p class="notice-title">University Closed on September 17 – National Holiday</p>
+          </article>
+          <article class="notice">
+            <p class="notice-top"><span class="tag tag-orange">Event</span><span class="notice-date">2024-09-11</span></p>
+            <p class="notice-title">Annual University Sports Festival – Registration Open</p>
+          </article>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <button class="help" aria-label="Help">?</button>
+
+</body>
+</html>

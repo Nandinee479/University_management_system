@@ -5,15 +5,26 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.contrib.auth.password_validation import validate_password
+from django.core.validators import validate_email
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
-from .models import Enrollment, Student, UserProfile, Teacher
+from .models import (
+    Attendance,
+    Course,
+    Department,
+    Enrollment,
+    Notice,
+    Result,
+    Student,
+    Teacher,
+    UserProfile,
+)
 from django.db import IntegrityError, transaction
 from datetime import date
 from django.db.models import Q
-from .models import Enrollment, Student, UserProfile, Teacher, Department, Course, Notice
+from .teacher_views import grade_for_percentage
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -25,6 +36,130 @@ def login_required_api(view_func):
             )
         return view_func(request, *args, **kwargs)
     return wrapper
+
+
+def _approved_student_for_request(request):
+    if not request.user.is_authenticated:
+        return None, JsonResponse({"error": "Please login first"}, status=401)
+
+    if not request.user.is_active:
+        return None, JsonResponse({"error": "Inactive user account"}, status=403)
+
+    try:
+        profile = request.user.userprofile
+    except UserProfile.DoesNotExist:
+        return None, JsonResponse({"error": "User profile not found"}, status=403)
+
+    if profile.role != "student":
+        return None, JsonResponse({"error": "Approved student access required"}, status=403)
+
+    if profile.status != "approved":
+        return None, JsonResponse({"error": "Student account is not approved"}, status=403)
+
+    if profile.student is None:
+        return None, JsonResponse({"error": "Student profile not found"}, status=403)
+
+    return profile.student, None
+
+
+def approved_student_required(view_func):
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        student, error = _approved_student_for_request(request)
+        if error:
+            return error
+
+        request.student = student
+        return view_func(request, *args, **kwargs)
+
+    return wrapper
+
+
+def _serialize_student(student):
+    return {
+        "name": student.name,
+        "student_id": student.student_id,
+        "department": student.department,
+        "semester": student.semester,
+        "status": student.status,
+        "email": student.email,
+        "phone": student.phone,
+        "gender": student.gender,
+    }
+
+
+def _student_attendance_queryset(student):
+    return Attendance.objects.filter(student=student).select_related(
+        "course"
+    ).order_by("-date", "course__course_code")
+
+
+def _student_attendance_summary(records):
+    total = records.count()
+    present = records.filter(status="present").count()
+    return {
+        "total": total,
+        "present": present,
+        "absent": records.filter(status="absent").count(),
+        "late": records.filter(status="late").count(),
+        "attendance_rate": round(present * 100.0 / total, 2) if total else None,
+    }
+
+
+def _serialize_student_attendance(record):
+    return {
+        "id": record.id,
+        "course_code": record.course.course_code,
+        "course_title": record.course.title,
+        "date": record.date.isoformat(),
+        "status": record.status,
+    }
+
+
+def _student_results_queryset(student):
+    return Result.objects.filter(student=student).select_related(
+        "course"
+    ).order_by("-exam_date", "-updated_at")
+
+
+def _student_result_percentage(result):
+    if not result.total_marks:
+        return None
+    return round(
+        float(result.marks_obtained) * 100.0 / float(result.total_marks),
+        2,
+    )
+
+
+def _serialize_student_result(result):
+    percentage = _student_result_percentage(result)
+    return {
+        "id": result.id,
+        "course_code": result.course.course_code,
+        "course_title": result.course.title,
+        "exam_type": result.exam_type,
+        "marks_obtained": str(result.marks_obtained),
+        "total_marks": str(result.total_marks),
+        "percentage": percentage,
+        "grade": grade_for_percentage(percentage) if percentage is not None else None,
+        "exam_date": result.exam_date.isoformat(),
+    }
+
+
+def _student_results_summary(results):
+    percentages = []
+    for result in results:
+        percentage = _student_result_percentage(result)
+        if percentage is not None:
+            percentages.append(percentage)
+
+    return {
+        "total": len(results),
+        "average_percentage": (
+            round(sum(percentages) / len(percentages), 2) if percentages else None
+        ),
+    }
+
 
 def hello(request):
     return HttpResponse("Hello, University Management System!")
@@ -63,6 +198,17 @@ def _clean_student_optional_fields(data, partial=False):
 @login_required_api
 def student_info(request):
     students = Student.objects.all()
+    try:
+        profile = request.user.userprofile
+    except UserProfile.DoesNotExist:
+        profile = None
+
+    if profile is not None and profile.role == "student":
+        student, error = _approved_student_for_request(request)
+        if error:
+            return error
+        students = students.filter(pk=student.pk)
+
     search = request.GET.get('search')
     department = request.GET.get('department')
     status = request.GET.get('status')
@@ -132,22 +278,199 @@ def role_required(*allowed_roles):
         return wrapper
     return decorator
 
+
+@role_required("admin")
+def pending_students(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+
+    profiles = UserProfile.objects.filter(
+        role="student",
+        status="pending",
+    ).select_related("user", "student").order_by("user__date_joined")
+    students = []
+    for profile in profiles:
+        student = profile.student
+        students.append({
+            "username": profile.user.username,
+            "email": profile.user.email,
+            "date_joined": profile.user.date_joined,
+            "status": profile.status,
+            "student_id": student.student_id if student else None,
+            "name": student.name if student else None,
+            "phone": student.phone if student else None,
+            "department": student.department if student else None,
+            "semester": student.semester if student else None,
+            "academic_year": student.academic_year if student else None,
+        })
+
+    return JsonResponse({
+        "total_pending": len(students),
+        "students": students,
+    })
+
+
+@csrf_exempt
+@role_required("admin")
+def approve_student(request, username):
+    if request.method != "POST":
+        return JsonResponse({"error": "Only POST method is allowed"}, status=405)
+
+    try:
+        profile = UserProfile.objects.select_related("student").get(
+            user__username=username,
+            role="student",
+            status="pending",
+        )
+    except UserProfile.DoesNotExist:
+        return JsonResponse({"error": "Pending student not found"}, status=404)
+
+    if profile.student is None:
+        return JsonResponse({"error": "Student profile not found"}, status=400)
+
+    profile.status = "approved"
+    profile.save(update_fields=["status"])
+    return JsonResponse({
+        "success": True,
+        "message": "Student approved successfully",
+    })
+
+
+@csrf_exempt
+@role_required("admin")
+def reject_student(request, username):
+    if request.method != "POST":
+        return JsonResponse({"error": "Only POST method is allowed"}, status=405)
+
+    try:
+        profile = UserProfile.objects.get(
+            user__username=username,
+            role="student",
+            status="pending",
+        )
+    except UserProfile.DoesNotExist:
+        return JsonResponse({"error": "Pending student not found"}, status=404)
+
+    profile.status = "rejected"
+    profile.save(update_fields=["status"])
+    return JsonResponse({
+        "success": True,
+        "message": "Student rejected successfully",
+    })
+
+
 @login_required_api
 def student_detail(request, student_id):
     student = get_object_or_404(Student, student_id=student_id)
 
-    data = {
-        'name': student.name,
-        'student_id': student.student_id,
-        'department': student.department,
-        'semester': student.semester,
-        'status': student.status,
-        'email': student.email,
-        'phone': student.phone,
-        'gender': student.gender,
+    try:
+        profile = request.user.userprofile
+    except UserProfile.DoesNotExist:
+        profile = None
+
+    if profile is not None and profile.role == "student":
+        own_student, error = _approved_student_for_request(request)
+        if error:
+            return error
+        if own_student.pk != student.pk:
+            return JsonResponse(
+                {"error": "You are not allowed to access this student's details"},
+                status=403,
+            )
+
+    return JsonResponse(_serialize_student(student))
+
+
+@approved_student_required
+def student_me(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    return JsonResponse({
+        "success": True,
+        "student": _serialize_student(request.student),
+    })
+
+
+def _student_dashboard_data(student):
+    enrollments = Enrollment.objects.filter(student=student).select_related(
+        "course", "course__department"
+    ).order_by("course__course_code")
+    courses = [
+        {
+            "course_code": enrollment.course.course_code,
+            "title": enrollment.course.title,
+            "semester": enrollment.course.semester,
+        }
+        for enrollment in enrollments
+    ]
+
+    attendance = _student_attendance_queryset(student)
+    results = list(_student_results_queryset(student))
+
+    return {
+        "success": True,
+        "student": _serialize_student(student),
+        "enrolled_course_count": len(courses),
+        "courses": courses,
+        "attendance_summary": _student_attendance_summary(attendance),
+        "results_summary": _student_results_summary(results),
+        "recent_results": [
+            _serialize_student_result(result) for result in results[:5]
+        ],
     }
 
-    return JsonResponse(data)
+
+@approved_student_required
+def student_dashboard(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    return JsonResponse(_student_dashboard_data(request.student))
+
+
+@approved_student_required
+def student_attendance(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+
+    records = _student_attendance_queryset(request.student)
+    return JsonResponse({
+        "success": True,
+        "total_records": records.count(),
+        "summary": _student_attendance_summary(records),
+        "attendance": [
+            _serialize_student_attendance(record)
+            for record in records
+        ],
+    })
+
+
+@approved_student_required
+def student_results(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+
+    results = list(_student_results_queryset(request.student))
+    return JsonResponse({
+        "success": True,
+        "total_results": len(results),
+        "summary": _student_results_summary(results),
+        "results": [_serialize_student_result(result) for result in results],
+    })
+
+
+@approved_student_required
+def student_notices(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+
+    notices = Notice.objects.select_related("created_by").order_by("-created_at")
+    notice_list = [_serialize_notice(notice) for notice in notices]
+    return JsonResponse({
+        "success": True,
+        "total_notices": len(notice_list),
+        "notices": notice_list,
+    })
+
 
 @csrf_exempt
 @role_required('admin')
@@ -430,7 +753,10 @@ def student_courses(request, student_id):
 
     # Student can access only their own courses
     if profile.role == "student":
-        if profile.student_id != student.id:
+        own_student, error = _approved_student_for_request(request)
+        if error:
+            return error
+        if own_student.pk != student.pk:
             return JsonResponse(
                 {"error": "You are not allowed to access this student's courses"},
                 status=403
@@ -477,111 +803,240 @@ def student_courses(request, student_id):
 
 @csrf_exempt
 def register_user(request):
-    if request.method != "POST":
+    def registration_error(message, status=400):
         return JsonResponse(
-            {"error": "Only POST method is allowed"},
-            status=405
+            {"success": False, "error": message},
+            status=status,
         )
+
+    if request.method != "POST":
+        return registration_error("Only POST method is allowed", 405)
 
     try:
         data = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return registration_error("Invalid JSON")
 
-        username = data.get("username")
-        password = data.get("password")
-        role = data.get("role")
-        student_id = data.get("student_id")
-        email = data.get("email")
-        full_name = data.get("full_name")
-        phone = data.get("phone")
-        date_of_birth = data.get("date_of_birth")
-        gender = data.get("gender")
-        employee_id = data.get("employee_id")
-        department = data.get("department")
-        designation = data.get("designation")
-        qualification = data.get("qualification")
-        experience = data.get("experience", 0)
-        join_date = data.get("join_date")
+    if not isinstance(data, dict):
+        return registration_error("JSON data must be an object")
 
-        if not username or not password or not role:
-            return JsonResponse(
-                {"error": "All required fields must be provided"},
-                status=400
+    def required_text(field_name):
+        value = data.get(field_name)
+        if not isinstance(value, str):
+            return None, f"{field_name} must be a string"
+        value = value.strip()
+        if not value:
+            return None, f"{field_name} is required"
+        return value, None
+
+    def clean_model_field(model, field_name, value):
+        try:
+            return model._meta.get_field(field_name).clean(value, None), None
+        except ValidationError as error:
+            return None, " ".join(error.messages)
+
+    role, error = required_text("role")
+    if error:
+        return registration_error(error)
+    role = role.lower()
+    if role not in ("student", "teacher"):
+        return registration_error("Role must be student or teacher")
+
+    values = {}
+    common_fields = (
+        "username",
+        "email",
+        "full_name",
+        "phone",
+        "date_of_birth",
+        "gender",
+        "department",
+    )
+    for field_name in common_fields:
+        value, error = required_text(field_name)
+        if error:
+            return registration_error(error)
+        values[field_name] = value
+
+    password = data.get("password")
+    confirm_password = data.get("confirm_password")
+    if not isinstance(password, str) or not password:
+        return registration_error("password is required")
+    if not isinstance(confirm_password, str) or not confirm_password:
+        return registration_error("confirm_password is required")
+    if password != confirm_password:
+        return registration_error("Passwords do not match")
+
+    values["email"] = values["email"].lower()
+    values["gender"] = values["gender"].lower()
+    for model, field_name in (
+        (User, "username"),
+        (User, "email"),
+        (Teacher, "email"),
+        (Teacher, "full_name"),
+        (Teacher, "phone"),
+        (Teacher, "gender"),
+    ):
+        cleaned, error = clean_model_field(model, field_name, values[field_name])
+        if error:
+            return registration_error(f"Invalid {field_name}: {error}")
+        values[field_name] = cleaned
+
+    try:
+        validate_email(values["email"])
+    except ValidationError as error:
+        return registration_error(f"Invalid email: {' '.join(error.messages)}")
+
+    try:
+        parsed_dates = {
+            "date_of_birth": date.fromisoformat(values["date_of_birth"]),
+        }
+    except ValueError:
+        return registration_error("date_of_birth must be a valid YYYY-MM-DD date")
+
+    department = Department.objects.filter(status="active").filter(
+        Q(name__iexact=values["department"]) | Q(code__iexact=values["department"])
+    ).first()
+    if department is None:
+        return registration_error("Select a valid active department")
+    department_value = department.code
+
+    student = None
+    teacher_fields = {}
+    if role == "student":
+        student_id, error = required_text("student_id")
+        if error:
+            return registration_error(error)
+        student_id, error = clean_model_field(Student, "student_id", student_id)
+        if error:
+            return registration_error(f"Invalid student_id: {error}")
+
+        semester_value = data.get("semester")
+        if isinstance(semester_value, bool):
+            return registration_error("semester must be a positive integer")
+        try:
+            if (
+                isinstance(semester_value, float)
+                and not semester_value.is_integer()
+            ):
+                raise ValueError
+            semester = int(semester_value)
+        except (TypeError, ValueError):
+            return registration_error("semester must be a positive integer")
+        if semester < 1:
+            return registration_error("semester must be a positive integer")
+
+        academic_year, error = required_text("academic_year")
+        if error:
+            return registration_error(error)
+        academic_year, error = clean_model_field(
+            Student, "academic_year", academic_year
+        )
+        if error:
+            return registration_error(f"Invalid academic_year: {error}")
+
+        student = Student.objects.filter(student_id__iexact=student_id).first()
+        if student is None:
+            return registration_error("Student ID not found", 404)
+        if UserProfile.objects.filter(student=student).exists():
+            return registration_error("This Student ID is already linked")
+
+        values["student_id"] = student_id
+        values["semester"] = semester
+        values["academic_year"] = academic_year
+    else:
+        teacher_required = (
+            "employee_id",
+            "designation",
+            "qualification",
+            "join_date",
+        )
+        for field_name in teacher_required:
+            value, error = required_text(field_name)
+            if error:
+                return registration_error(error)
+            teacher_fields[field_name] = value
+
+        for field_name in ("employee_id", "designation", "qualification"):
+            cleaned, error = clean_model_field(
+                Teacher, field_name, teacher_fields[field_name]
             )
+            if error:
+                return registration_error(f"Invalid {field_name}: {error}")
+            teacher_fields[field_name] = cleaned
 
-        if role not in ["student", "teacher"]:
-            return JsonResponse(
-                {"error": "Invalid role"},
-                status=400
+        try:
+            parsed_dates["join_date"] = date.fromisoformat(
+                teacher_fields["join_date"]
             )
+        except ValueError:
+            return registration_error("join_date must be a valid YYYY-MM-DD date")
 
-        if User.objects.filter(username=username).exists():
-            return JsonResponse(
-                {"error": "Username already exists"},
-                status=400
+        experience_value = data.get("experience")
+        if isinstance(experience_value, bool):
+            return registration_error("experience must be a non-negative integer")
+        try:
+            experience = int(experience_value)
+            if isinstance(experience_value, float) and not experience_value.is_integer():
+                raise ValueError
+            experience = Teacher._meta.get_field("experience").clean(
+                experience, None
             )
+        except (TypeError, ValueError, ValidationError):
+            return registration_error("experience must be a non-negative integer")
+        teacher_fields["experience"] = experience
 
-        student = None
+        if Teacher.objects.filter(employee_id__iexact=teacher_fields["employee_id"]).exists():
+            return registration_error("This employee ID already exists")
 
-        if role == "student":
-            try:
-                student = Student.objects.get(student_id=student_id)
-            except (TypeError, ValueError):
-                return JsonResponse({"error": "Valid Student ID is required"}, status=400)
-            except Student.DoesNotExist:
-                return JsonResponse({"error": "Student ID not found"}, status=404)
+    if User.objects.filter(username__iexact=values["username"]).exists():
+        return registration_error("Username already exists")
 
-            if UserProfile.objects.filter(student=student).exists():
-                return JsonResponse(
-                    {"error": "This Student ID is already linked"},
-                    status=400
-                )
+    email_in_use = (
+        User.objects.filter(email__iexact=values["email"]).exists()
+        or Teacher.objects.filter(email__iexact=values["email"]).exists()
+    )
+    student_email_matches = Student.objects.filter(email__iexact=values["email"])
+    if student is not None:
+        student_email_matches = student_email_matches.exclude(pk=student.pk)
+    if email_in_use or student_email_matches.exists():
+        return registration_error("Email address is already in use")
 
-        if role == "teacher":
-            required_teacher_fields = [
-                full_name,
-                email,
-                phone,
-                gender,
-                department,
-                designation,
-                qualification,
-            ]
-            if not all(required_teacher_fields):
-                return JsonResponse(
-                    {"error": "All required teacher fields must be provided"},
-                    status=400
-                )
+    try:
+        validate_password(
+            password,
+            user=User(username=values["username"], email=values["email"]),
+        )
+    except ValidationError as error:
+        return registration_error(f"Password is invalid: {' '.join(error.messages)}")
 
-            if gender not in ["male", "female", "other"]:
-                return JsonResponse(
-                    {"error": "Invalid gender"},
-                    status=400
-                )
-
-            if employee_id and Teacher.objects.filter(
-                employee_id=employee_id
-            ).exists():
-                return JsonResponse(
-                    {"error": "This employee ID already exists"},
-                    status=400
-                )
-
-            try:
-                experience = int(experience)
-                if experience < 0:
-                    raise ValueError
-            except (TypeError, ValueError):
-                return JsonResponse(
-                    {"error": "Experience must be a non-negative integer"},
-                    status=400
-                )
-
+    try:
         with transaction.atomic():
             user = User.objects.create_user(
-                username=username,
-                email=email,
+                username=values["username"],
+                email=values["email"],
                 password=password
             )
+
+            if role == "student":
+                student.name = values["full_name"]
+                student.email = values["email"]
+                student.phone = values["phone"]
+                student.date_of_birth = parsed_dates["date_of_birth"]
+                student.gender = values["gender"]
+                student.department = department_value
+                student.semester = values["semester"]
+                student.academic_year = values["academic_year"]
+                student.save(update_fields=[
+                    "name",
+                    "email",
+                    "phone",
+                    "date_of_birth",
+                    "gender",
+                    "department",
+                    "semester",
+                    "academic_year",
+                ])
 
             UserProfile.objects.create(
                 user=user,
@@ -593,31 +1048,29 @@ def register_user(request):
             if role == "teacher":
                 Teacher.objects.create(
                     user=user,
-                    full_name=full_name,
-                    email=email,
-                    phone=phone,
-                    date_of_birth=date_of_birth or None,
-                    gender=gender,
-                    employee_id=employee_id or None,
-                    department=department,
-                    designation=designation,
-                    qualification=qualification,
-                    experience=experience,
-                    join_date=join_date or None,
+                    full_name=values["full_name"],
+                    email=values["email"],
+                    phone=values["phone"],
+                    date_of_birth=parsed_dates["date_of_birth"],
+                    gender=values["gender"],
+                    employee_id=teacher_fields["employee_id"],
+                    department=department_value,
+                    designation=teacher_fields["designation"],
+                    qualification=teacher_fields["qualification"],
+                    experience=teacher_fields["experience"],
+                    join_date=parsed_dates["join_date"],
                 )
-
-        return JsonResponse({
-            "success": True,
-            "message": "Registration successful",
-            "username": username,
-            "role": role
-        })
-
-    except json.JSONDecodeError:
-        return JsonResponse(
-            {"error": "Invalid JSON"},
-            status=400
+    except IntegrityError:
+        return registration_error(
+            "A user, Student ID, or employee ID with these details already exists"
         )
+
+    return JsonResponse({
+        "success": True,
+        "message": "Registration successful",
+        "username": values["username"],
+        "role": role,
+    })
 
 def test_register(request):
     return HttpResponse("""
@@ -761,6 +1214,18 @@ def login_user(request):
             {"error": "Your registration has been rejected"},
             status=403
         )
+
+    if profile.role == "student":
+        if profile.status != "approved":
+            return JsonResponse(
+                {"error": "Student account is not approved"},
+                status=403,
+            )
+        if profile.student_id is None:
+            return JsonResponse(
+                {"error": "Student profile not found"},
+                status=403,
+            )
 
     login(request, user)
     role = profile.role

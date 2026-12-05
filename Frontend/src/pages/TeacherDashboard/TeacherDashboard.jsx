@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "../TeacherPanel.css";
+import { fetchTeacherApi } from "../teacherApi.js";
 
 export default function TeacherDashboard() {
   const [data, setData] = useState(null);
@@ -12,9 +13,11 @@ export default function TeacherDashboard() {
     async function load() {
       setLoading(true); setError("");
       try {
-        const response = await fetch("/teacher/dashboard/", { credentials:"include", signal:controller.signal });
-        const json = await response.json();
-        if (!response.ok) throw new Error(json.error || "Unable to load dashboard");
+        const json = await fetchTeacherApi(
+          "/teacher/dashboard/",
+          { signal: controller.signal },
+          "Unable to load dashboard"
+        );
         setData(json);
       } catch (e) {
         if (e.name !== "AbortError") setError(e.message);

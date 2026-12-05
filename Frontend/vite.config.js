@@ -10,11 +10,23 @@ export default defineConfig({
         target: "http://127.0.0.1:8001",
         changeOrigin: true,
       },
+      "/register/": {
+        target: "http://127.0.0.1:8001",
+        changeOrigin: true,
+      },
+      "/logout/": {
+        target: "http://127.0.0.1:8001",
+        changeOrigin: true,
+      },
       "/admin/": {
         target: "http://127.0.0.1:8001",
         changeOrigin: true,
       },
       "/student/": {
+        target: "http://127.0.0.1:8001",
+        changeOrigin: true,
+      },
+      "/teacher/": {
         target: "http://127.0.0.1:8001",
         changeOrigin: true,
       },

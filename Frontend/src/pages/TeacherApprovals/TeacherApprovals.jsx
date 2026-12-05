@@ -1,142 +1,183 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./TeacherApprovals.css";
 
-const initialApplications = [
-  {
-    id: 1,
-    name: "Dr. Maya Anderson",
-    email: "maya.anderson@university.edu",
-    department: "CSE",
-    designation: "Assistant Professor",
-    experience: "6 years experience",
-    submitted: "Sep 16, 2024",
-    status: "Pending",
-    initials: "MA",
-    color: "orange",
-  },
-  {
-    id: 2,
-    name: "Mr. Samuel Wright",
-    email: "samuel.wright@university.edu",
-    department: "EEE",
-    designation: "Lecturer",
-    experience: "4 years experience",
-    submitted: "Sep 15, 2024",
-    status: "Pending",
-    initials: "SW",
-    color: "green",
-  },
-  {
-    id: 3,
-    name: "Dr. Elena Rodriguez",
-    email: "elena.rodriguez@university.edu",
-    department: "BIO",
-    designation: "Associate Professor",
-    experience: "9 years experience",
-    submitted: "Sep 14, 2024",
-    status: "Pending",
-    initials: "ER",
-    color: "purple",
-  },
-  {
-    id: 4,
-    name: "Ms. Priya Sharma",
-    email: "priya.sharma@university.edu",
-    department: "BBA",
-    designation: "Lecturer",
-    experience: "3 years experience",
-    submitted: "Sep 13, 2024",
-    status: "Approved",
-    initials: "PS",
-    color: "blue",
-  },
-  {
-    id: 5,
-    name: "Mr. James Okafor",
-    email: "james.okafor@university.edu",
-    department: "EEE",
-    designation: "Assistant Professor",
-    experience: "5 years experience",
-    submitted: "Sep 12, 2024",
-    status: "Rejected",
-    initials: "JO",
-    color: "pink",
-  },
-];
+function getInitials(name) {
+  if (typeof name !== "string" || !name.trim()) {
+    return "?";
+  }
+
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((part) => part[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+}
+
+function displayValue(value) {
+  return value === null || value === undefined || value === ""
+    ? "Not provided"
+    : value;
+}
 
 function TeacherApprovals() {
-  const [applications, setApplications] = useState(initialApplications);
+  const [applications, setApplications] = useState([]);
+  const [totalPending, setTotalPending] = useState(null);
   const [search, setSearch] = useState("");
   const [department, setDepartment] = useState("All departments");
   const [statusFilter, setStatusFilter] = useState("Pending review");
   const [selectedTeacher, setSelectedTeacher] = useState(null);
   const [showReview, setShowReview] = useState(false);
   const [showReject, setShowReject] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [actionMessage, setActionMessage] = useState("");
+  const [actingUsername, setActingUsername] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const pendingCount = applications.filter(
-    (teacher) => teacher.status === "Pending"
-  ).length;
+  useEffect(() => {
+    const controller = new AbortController();
 
-  const approvedCount = applications.filter(
-    (teacher) => teacher.status === "Approved"
-  ).length;
+    async function loadPendingTeachers() {
+      setIsLoading(true);
+      setLoadError("");
 
-  const rejectedCount = applications.filter(
-    (teacher) => teacher.status === "Rejected"
-  ).length;
+      try {
+        const response = await fetch("/admin/pending-teachers/", {
+          credentials: "include",
+          signal: controller.signal,
+        });
 
-  const filteredApplications = applications.filter((teacher) => {
-    const matchesSearch =
-      teacher.name.toLowerCase().includes(search.toLowerCase()) ||
-      teacher.email.toLowerCase().includes(search.toLowerCase()) ||
-      teacher.department.toLowerCase().includes(search.toLowerCase());
+        let data;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error("The server returned an invalid response.");
+        }
 
-    const matchesDepartment =
-      department === "All departments" ||
-      teacher.department === department;
+        if (!response.ok) {
+          throw new Error(
+            (data && data.error) || "Unable to load pending teachers."
+          );
+        }
+        if (!data || !Array.isArray(data.teachers)) {
+          throw new Error("The server returned an invalid teacher list.");
+        }
 
-    const matchesStatus =
-      statusFilter === "All applications" ||
-      (statusFilter === "Pending review" &&
-        teacher.status === "Pending") ||
-      (statusFilter === "Approved" &&
-        teacher.status === "Approved") ||
-      (statusFilter === "Rejected" &&
-        teacher.status === "Rejected");
+        setApplications(data.teachers);
+        setTotalPending(
+          Number.isInteger(data.total_pending)
+            ? data.total_pending
+            : data.teachers.length
+        );
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setApplications([]);
+          setTotalPending(null);
+          setLoadError(error.message || "Unable to load pending teachers.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
 
-    return matchesSearch && matchesDepartment && matchesStatus;
-  });
+    loadPendingTeachers();
+    return () => controller.abort();
+  }, [refreshKey]);
 
-  const approveTeacher = (id) => {
-    setApplications((prev) =>
-      prev.map((teacher) =>
-        teacher.id === id
-          ? { ...teacher, status: "Approved" }
-          : teacher
-      )
-    );
+  const departments = useMemo(
+    () =>
+      [...new Set(
+        applications
+          .map((teacher) => teacher.department)
+          .filter((value) => typeof value === "string" && value.trim())
+      )].sort(),
+    [applications]
+  );
 
-    setShowReview(false);
-    setSelectedTeacher(null);
-  };
+  const filteredApplications = useMemo(() => {
+    const query = search.trim().toLowerCase();
 
-  const rejectTeacher = () => {
-    if (!selectedTeacher) return;
+    return applications.filter((teacher) => {
+      const searchableFields = [
+        teacher.full_name,
+        teacher.email,
+        teacher.phone,
+        teacher.employee_id,
+        teacher.department,
+        teacher.designation,
+        teacher.qualification,
+      ];
+      const matchesSearch =
+        !query ||
+        searchableFields
+          .filter((value) => typeof value === "string")
+          .join(" ")
+          .toLowerCase()
+          .includes(query);
+      const matchesDepartment =
+        department === "All departments" ||
+        teacher.department === department;
+      const matchesStatus =
+        statusFilter === "All applications" ||
+        String(teacher.status).toLowerCase() === "pending";
 
-    setApplications((prev) =>
-      prev.map((teacher) =>
-        teacher.id === selectedTeacher.id
-          ? { ...teacher, status: "Rejected" }
-          : teacher
-      )
-    );
+      return matchesSearch && matchesDepartment && matchesStatus;
+    });
+  }, [applications, department, search, statusFilter]);
 
-    setShowReject(false);
-    setShowReview(false);
-    setSelectedTeacher(null);
-    setRejectReason("");
-  };
+  async function submitDecision(teacher, decision) {
+    setActingUsername(teacher.username);
+    setActionError("");
+    setActionMessage("");
+
+    try {
+      const response = await fetch(
+        `/admin/${decision}-teacher/${encodeURIComponent(teacher.username)}/`,
+        {
+          method: "POST",
+          credentials: "include",
+        }
+      );
+
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error("The server returned an invalid response.");
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          (data && data.error) || `Unable to ${decision} this teacher.`
+        );
+      }
+      if (!data || data.success !== true) {
+        throw new Error(
+          (data && data.error) || `Unable to ${decision} this teacher.`
+        );
+      }
+
+      setActionMessage(
+        data.message ||
+          `Teacher ${decision === "approve" ? "approved" : "rejected"} successfully.`
+      );
+      setShowReview(false);
+      setShowReject(false);
+      setSelectedTeacher(null);
+      setRefreshKey((key) => key + 1);
+    } catch (error) {
+      setActionError(error.message || `Unable to ${decision} this teacher.`);
+    } finally {
+      setActingUsername(null);
+    }
+  }
+
+  const pendingCount = totalPending ?? applications.length;
 
   return (
     <div className="teacher-approvals-page">
@@ -151,7 +192,11 @@ function TeacherApprovals() {
             </span>
 
             <span className="awaiting-text">
-              {pendingCount} awaiting review
+              {isLoading
+                ? "Loading..."
+                : loadError
+                  ? "Unable to load registrations"
+                  : `${pendingCount} awaiting review`}
             </span>
           </div>
 
@@ -163,13 +208,29 @@ function TeacherApprovals() {
         </div>
 
         <button
+          type="button"
           className="review-pending-button"
-          onClick={() => setStatusFilter("Pending review")}
+          onClick={() => {
+            setStatusFilter("Pending review");
+            setRefreshKey((key) => key + 1);
+          }}
+          disabled={isLoading}
         >
           <span>▽</span>
           Review pending
         </button>
       </div>
+
+      {actionMessage && (
+        <p className="approval-feedback success" role="status">
+          {actionMessage}
+        </p>
+      )}
+      {actionError && (
+        <p className="approval-feedback error" role="alert">
+          {actionError}
+        </p>
+      )}
 
       {/* SUMMARY CARDS */}
 
@@ -181,7 +242,7 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>{pendingCount}</h2>
+            <h2>{isLoading || loadError ? "—" : pendingCount}</h2>
             <p>Pending Review</p>
           </div>
         </div>
@@ -192,8 +253,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>{approvedCount}</h2>
-            <p>Approved</p>
+            <h2>—</h2>
+            <p>Approved count unavailable</p>
           </div>
         </div>
 
@@ -203,8 +264,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>{rejectedCount}</h2>
-            <p>Rejected</p>
+            <h2>—</h2>
+            <p>Rejected count unavailable</p>
           </div>
         </div>
 
@@ -214,8 +275,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>{applications.length}</h2>
-            <p>Total Requests</p>
+            <h2>—</h2>
+            <p>Total requests unavailable</p>
           </div>
         </div>
 
@@ -239,22 +300,21 @@ function TeacherApprovals() {
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
+          aria-label="Filter teacher registration status"
         >
           <option>Pending review</option>
           <option>All applications</option>
-          <option>Approved</option>
-          <option>Rejected</option>
         </select>
 
         <select
           value={department}
           onChange={(e) => setDepartment(e.target.value)}
+          aria-label="Filter by department"
         >
           <option>All departments</option>
-          <option>CSE</option>
-          <option>EEE</option>
-          <option>BIO</option>
-          <option>BBA</option>
+          {departments.map((item) => (
+            <option key={item}>{item}</option>
+          ))}
         </select>
 
       </div>
@@ -268,7 +328,11 @@ function TeacherApprovals() {
             <h2>Faculty applications</h2>
 
             <p>
-              Showing {filteredApplications.length} of {applications.length} requests
+              {isLoading
+                ? "Loading teacher applications..."
+                : loadError
+                  ? "Unable to load teacher applications."
+                  : `Showing ${filteredApplications.length} of ${applications.length} requests`}
             </p>
           </div>
 
@@ -285,104 +349,134 @@ function TeacherApprovals() {
             <thead>
               <tr>
                 <th>APPLICANT</th>
-                <th>DEPARTMENT</th>
-                <th>DESIGNATION</th>
-                <th>SUBMITTED</th>
-                <th>STATUS</th>
+                <th>DEPARTMENT / EMPLOYEE ID</th>
+                <th>DESIGNATION / QUALIFICATION</th>
+                <th>JOIN DATE</th>
+                <th>REGISTRATION STATUS</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
 
             <tbody>
-              {filteredApplications.map((teacher) => (
-                <tr key={teacher.id}>
-
-                  <td>
-                    <div className="approval-applicant">
-                      <div
-                        className={`approval-avatar ${teacher.color}`}
-                      >
-                        {teacher.initials}
-                      </div>
-
-                      <div className="approval-applicant-info">
-                        <strong>{teacher.name}</strong>
-                        <span>{teacher.email}</span>
-                      </div>
-                    </div>
-                  </td>
-
-                  <td>
-                    <span className="approval-department">
-                      {teacher.department}
-                    </span>
-                  </td>
-
-                  <td>
-                    <div className="approval-designation">
-                      {teacher.designation}
-                      <span>{teacher.experience}</span>
-                    </div>
-                  </td>
-
-                  <td className="approval-date">
-                    {teacher.submitted}
-                  </td>
-
-                  <td>
-                    <span
-                      className={`approval-status ${teacher.status.toLowerCase()}`}
-                    >
-                      {teacher.status}
-                    </span>
-                  </td>
-
-                  <td>
-                    <div className="approval-actions">
-
-                      <button
-                        className="review-btn"
-                        onClick={() => {
-                          setSelectedTeacher(teacher);
-                          setShowReview(true);
-                        }}
-                      >
-                        Review
-                      </button>
-
-                      {teacher.status === "Pending" && (
-                        <>
-                          <button
-                            className="approve-btn"
-                            onClick={() => approveTeacher(teacher.id)}
-                          >
-                            Approve
-                          </button>
-
-                          <button
-                            className="reject-btn"
-                            onClick={() => {
-                              setSelectedTeacher(teacher);
-                              setShowReject(true);
-                            }}
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )}
-
-                    </div>
-                  </td>
-
-                </tr>
-              ))}
-
-              {filteredApplications.length === 0 && (
+              {isLoading ? (
                 <tr>
                   <td colSpan="6" className="approval-empty">
-                    No applications found.
+                    Loading pending teacher registrations...
                   </td>
                 </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan="6" className="approval-empty" role="alert">
+                    {loadError}{" "}
+                    <button
+                      type="button"
+                      className="review-btn"
+                      onClick={() => setRefreshKey((key) => key + 1)}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : filteredApplications.length === 0 ? (
+                <tr>
+                  <td colSpan="6" className="approval-empty">
+                    {applications.length === 0
+                      ? "There are no pending teacher registrations."
+                      : "No teacher registrations match your filters."}
+                  </td>
+                </tr>
+              ) : (
+                filteredApplications.map((teacher) => (
+                  <tr key={teacher.username}>
+                    <td>
+                      <div className="approval-applicant">
+                        <div className="approval-avatar blue">
+                          {getInitials(teacher.full_name)}
+                        </div>
+                        <div className="approval-applicant-info">
+                          <strong>{displayValue(teacher.full_name)}</strong>
+                          <span>{displayValue(teacher.email)}</span>
+                          <span>{displayValue(teacher.phone)}</span>
+                        </div>
+                      </div>
+                    </td>
+
+                    <td>
+                      <div className="approval-designation">
+                        {displayValue(teacher.department)}
+                        <span>
+                          Employee ID: {displayValue(teacher.employee_id)}
+                        </span>
+                      </div>
+                    </td>
+
+                    <td>
+                      <div className="approval-designation">
+                        {displayValue(teacher.designation)}
+                        <span>
+                          Qualification: {displayValue(teacher.qualification)}
+                        </span>
+                        <span>
+                          {Number.isInteger(teacher.experience)
+                            ? `${teacher.experience} years experience`
+                            : "Experience not provided"}
+                        </span>
+                      </div>
+                    </td>
+
+                    <td className="approval-date">
+                      {displayValue(teacher.join_date)}
+                    </td>
+
+                    <td>
+                      <span className="approval-status pending">
+                        {displayValue(teacher.status)}
+                      </span>
+                    </td>
+
+                    <td>
+                      <div className="approval-actions">
+                        <button
+                          type="button"
+                          className="review-btn"
+                          disabled={actingUsername !== null}
+                          onClick={() => {
+                            setSelectedTeacher(teacher);
+                            setShowReview(true);
+                          }}
+                        >
+                          Review
+                        </button>
+                        {String(teacher.status).toLowerCase() === "pending" && (
+                          <>
+                            <button
+                              type="button"
+                              className="approve-btn"
+                              disabled={actingUsername !== null}
+                              onClick={() => submitDecision(teacher, "approve")}
+                            >
+                              {actingUsername === teacher.username
+                                ? "Working..."
+                                : "Approve"}
+                            </button>
+                            <button
+                              type="button"
+                              className="reject-btn"
+                              disabled={actingUsername !== null}
+                              onClick={() => {
+                                setActionError("");
+                                setSelectedTeacher(teacher);
+                                setShowReject(true);
+                              }}
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
 
             </tbody>
@@ -409,69 +503,91 @@ function TeacherApprovals() {
               </div>
 
               <button
+                type="button"
                 className="approval-close"
                 onClick={() => setShowReview(false)}
+                aria-label="Close application review"
               >
                 ×
               </button>
             </div>
 
             <div className="review-profile">
-              <div
-                className={`approval-avatar large ${selectedTeacher.color}`}
-              >
-                {selectedTeacher.initials}
+              <div className="approval-avatar large blue">
+                {getInitials(selectedTeacher.full_name)}
               </div>
 
               <div>
-                <h3>{selectedTeacher.name}</h3>
-                <p>{selectedTeacher.email}</p>
+                <h3>{displayValue(selectedTeacher.full_name)}</h3>
+                <p>{displayValue(selectedTeacher.email)}</p>
               </div>
             </div>
 
             <div className="review-details">
-
               <div>
                 <span>Department</span>
-                <strong>{selectedTeacher.department}</strong>
+                <strong>{displayValue(selectedTeacher.department)}</strong>
+              </div>
+
+              <div>
+                <span>Phone</span>
+                <strong>{displayValue(selectedTeacher.phone)}</strong>
+              </div>
+
+              <div>
+                <span>Employee ID</span>
+                <strong>{displayValue(selectedTeacher.employee_id)}</strong>
               </div>
 
               <div>
                 <span>Designation</span>
-                <strong>{selectedTeacher.designation}</strong>
+                <strong>{displayValue(selectedTeacher.designation)}</strong>
+              </div>
+
+              <div>
+                <span>Qualification</span>
+                <strong>{displayValue(selectedTeacher.qualification)}</strong>
               </div>
 
               <div>
                 <span>Experience</span>
-                <strong>{selectedTeacher.experience}</strong>
+                <strong>
+                  {Number.isInteger(selectedTeacher.experience)
+                    ? `${selectedTeacher.experience} years`
+                    : "Not provided"}
+                </strong>
               </div>
 
               <div>
-                <span>Submitted Date</span>
-                <strong>{selectedTeacher.submitted}</strong>
+                <span>Join Date</span>
+                <strong>{displayValue(selectedTeacher.join_date)}</strong>
               </div>
 
               <div>
-                <span>Status</span>
-                <strong>{selectedTeacher.status}</strong>
+                <span>Registration Status</span>
+                <strong>{displayValue(selectedTeacher.status)}</strong>
               </div>
-
             </div>
 
             <div className="approval-modal-footer">
 
               <button
+                type="button"
                 className="review-btn"
                 onClick={() => setShowReview(false)}
+                disabled={actingUsername !== null}
               >
                 Close
               </button>
 
-              {selectedTeacher.status === "Pending" && (
+              {String(selectedTeacher.status).toLowerCase() === "pending" && (
                 <>
                   <button
+                    type="button"
                     className="reject-btn"
+                    disabled={actingUsername !== null}
                     onClick={() => {
+                      setActionError("");
                       setShowReview(false);
                       setShowReject(true);
                     }}
@@ -480,10 +596,14 @@ function TeacherApprovals() {
                   </button>
 
                   <button
+                    type="button"
                     className="approve-btn"
-                    onClick={() => approveTeacher(selectedTeacher.id)}
+                    disabled={actingUsername !== null}
+                    onClick={() => submitDecision(selectedTeacher, "approve")}
                   >
-                    Approve Application
+                    {actingUsername === selectedTeacher.username
+                      ? "Approving..."
+                      : "Approve Application"}
                   </button>
                 </>
               )}
@@ -509,42 +629,45 @@ function TeacherApprovals() {
             <div className="approval-modal-header">
               <div>
                 <h2>Reject Application</h2>
-                <p>{selectedTeacher.name}</p>
+                <p>{displayValue(selectedTeacher.full_name)}</p>
               </div>
 
               <button
+                type="button"
                 className="approval-close"
                 onClick={() => setShowReject(false)}
+                aria-label="Close rejection confirmation"
               >
                 ×
               </button>
             </div>
 
-            <label className="reject-reason-label">
-              Reason for rejection
-            </label>
-
-            <textarea
-              rows="4"
-              placeholder="Write rejection reason..."
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-            />
+            <p className="reject-confirmation-text">
+              Reject the pending registration for{" "}
+              <strong>{displayValue(selectedTeacher.full_name)}</strong>? This
+              will update the account status to rejected.
+            </p>
 
             <div className="approval-modal-footer">
 
               <button
+                type="button"
                 className="review-btn"
                 onClick={() => setShowReject(false)}
+                disabled={actingUsername !== null}
               >
                 Cancel
               </button>
 
               <button
+                type="button"
                 className="reject-confirm-btn"
-                onClick={rejectTeacher}
+                disabled={actingUsername !== null}
+                onClick={() => submitDecision(selectedTeacher, "reject")}
               >
-                Reject Application
+                {actingUsername === selectedTeacher.username
+                  ? "Rejecting..."
+                  : "Confirm rejection"}
               </button>
 
             </div>
