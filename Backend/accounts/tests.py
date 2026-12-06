@@ -395,7 +395,10 @@ class RegistrationApiTests(TestCase):
         data = ok.json()
         self.assertTrue(data["success"])
         self.assertEqual(data["role"], "student")
-        self.assertEqual(data["status"], "pending")
+        self.assertEqual(
+            UserProfile.objects.get(user__username="freshstudent2").status,
+            "pending",
+        )
     def test_register_teacher_creates_teacher_profile(self):
         response = self.post_registration(self.teacher_payload())
 
@@ -1204,7 +1207,8 @@ class StudentPanelApiTests(TestCase):
         )
         self.assertEqual(ok.status_code, 200)
         data = ok.json()
-        self.assertTrue(data["success"])
+        self.assertEqual(data["message"], "Login successful")
+        self.assertEqual(data["username"], "csrf-admin")
         self.assertEqual(data["role"], "admin")
 
         logout_missing = csrf_client.post("/logout/", HTTP_ORIGIN="http://localhost:5173")
