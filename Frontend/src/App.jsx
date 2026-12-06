@@ -106,11 +106,14 @@ function LoginPage({ onLogin }) {
     setIsLoading(true);
 
     try {
+      const { ensureCsrfToken, getCsrfToken } = await import("./utils/csrf.js");
+      const csrfToken = (await ensureCsrfToken()) || getCsrfToken();
       const response = await fetch("/login/", {
         method: "POST",
         credentials: "include",
         headers: {
           "Content-Type": "application/json",
+          ...(csrfToken ? { "X-CSRFToken": csrfToken } : {}),
         },
         body: JSON.stringify({
           username: email.trim(),
@@ -644,6 +647,14 @@ function Dashboard({ activePage, setActivePage, onLogout, role }) {
     }
     return value ?? "Unavailable";
   };
+  const metricPercentage = (value) => {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      return metricValue(value);
+    }
+    return `${value.toLocaleString(undefined, {
+      maximumFractionDigits: 2,
+    })}%`;
+  };
   const filteredStudents = (students || [])
     .filter((student) => {
       const query = search.trim().toLowerCase();
@@ -813,6 +824,14 @@ function Dashboard({ activePage, setActivePage, onLogout, role }) {
               <div className="mini-stat orange-mini">
                 <strong>Unavailable</strong>
                 <span>Upcoming Exams</span>
+              </div>
+              <div className="mini-stat purple-mini">
+                <strong>{metricPercentage(dashboardData?.average_score)}</strong>
+                <span>Average Score</span>
+              </div>
+              <div className="mini-stat green-mini">
+                <strong>{metricPercentage(dashboardData?.pass_rate)}</strong>
+                <span>Pass Rate</span>
               </div>
             </div>
 
@@ -1010,8 +1029,18 @@ function App() {
     setActivePage("Dashboard");
   };
 
-  const handleLogout = () => {
-    fetch("/logout/", { method: "POST", credentials: "include" }).catch(() => {});
+  const handleLogout = async () => {
+    try {
+      const { ensureCsrfToken, getCsrfToken } = await import("./utils/csrf.js");
+      const token = (await ensureCsrfToken()) || getCsrfToken();
+      await fetch("/logout/", {
+        method: "POST",
+        credentials: "include",
+        headers: token ? { "X-CSRFToken": token } : {},
+      });
+    } catch {
+      // Clear local session state even if the network request fails.
+    }
     resetLogin();
   };
 

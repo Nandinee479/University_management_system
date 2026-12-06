@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "./StudentPanel.css";
+import { csrfFetch } from "../../utils/csrf.js";
 
 const menuItems = [
   { name: "Dashboard", icon: "⌂" },
@@ -487,9 +488,8 @@ function StudentPanel({ onLogout }) {
     setLogoutLoading(true);
     setLogoutError("");
     try {
-      const response = await fetch("/logout/", {
+      const response = await csrfFetch("/logout/", {
         method: "POST",
-        credentials: "include",
       });
       let data;
       try {

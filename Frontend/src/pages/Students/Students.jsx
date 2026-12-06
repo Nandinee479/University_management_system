@@ -58,7 +58,7 @@ function Students() {
       const url = query ? `/student/?${query}` : "/student/";
 
       try {
-        const response = await fetch(url, {
+        const response = await csrfFetch(url, {
           credentials: "include",
           signal: controller.signal,
         });
@@ -132,7 +132,7 @@ function Students() {
       setViewingStudent(null);
 
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/student/${encodeURIComponent(viewingStudentId)}/`,
           {
             method: "GET",
@@ -298,7 +298,7 @@ function Students() {
       setIsSaving(true);
 
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/student/${encodeURIComponent(editingStudent.id)}/update/`,
           {
             method: "PUT",
@@ -386,7 +386,7 @@ function Students() {
     setIsSaving(true);
 
     try {
-      const response = await fetch("/student/create/", {
+      const response = await csrfFetch("/student/create/", {
         method: "POST",
         credentials: "include",
         headers: {
@@ -446,7 +446,7 @@ function Students() {
     setSuccessMessage("");
 
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/student/${encodeURIComponent(student.id)}/delete/`,
         {
           method: "DELETE",

@@ -53,7 +53,7 @@ function Departments() {
         : "/admin/departments/";
 
       try {
-        const response = await fetch(endpoint, {
+        const response = await csrfFetch(endpoint, {
           credentials: "include",
           signal: controller.signal,
         });
@@ -129,7 +129,7 @@ function Departments() {
       setDepartmentDetails(null);
 
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/departments/${selectedDepartmentId}/`,
           {
             credentials: "include",
@@ -235,7 +235,7 @@ function Departments() {
     };
 
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         editingId
           ? `/admin/departments/${editingId}/update/`
           : "/admin/departments/create/",
@@ -311,7 +311,7 @@ function Departments() {
     setSuccessMessage("");
 
     try {
-      const response = await fetch(`/admin/departments/${id}/delete/`, {
+      const response = await csrfFetch(`/admin/departments/${id}/delete/`, {
         method: "DELETE",
         credentials: "include",
       });

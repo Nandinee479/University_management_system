@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { csrfFetch } from "../../utils/csrf.js";
 import "./Notices.css";
 
 const emptyForm = {
@@ -135,7 +136,7 @@ function Notices() {
 
     async function loadNotices() {
       try {
-        const response = await fetch(endpoint, {
+        const response = await csrfFetch(endpoint, {
           credentials: "include",
           signal: controller.signal,
         });
@@ -191,7 +192,7 @@ function Notices() {
 
     async function loadNoticeDetails() {
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/notices/${viewNoticeId}/`,
           {
             credentials: "include",
@@ -277,7 +278,7 @@ function Notices() {
     setFormError("");
     setIsSaving(true);
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         editingId
           ? `/admin/notices/${editingId}/update/`
           : "/admin/notices/create/",
@@ -319,17 +320,10 @@ function Notices() {
     }
 
     const csrfToken = getCsrfToken();
-    if (!csrfToken) {
-      setActionError(
-        "Security token unavailable. Refresh the page and try again."
-      );
-      return;
-    }
-
     setDeletingId(notice.id);
     setActionError("");
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/notices/${notice.id}/delete/`,
         {
           method: "DELETE",

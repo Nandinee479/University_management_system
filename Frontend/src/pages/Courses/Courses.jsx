@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { csrfFetch } from "../../utils/csrf.js";
 import "./Courses.css";
 import {
   getCourseAssignmentFields,
@@ -146,7 +147,7 @@ function Courses() {
 
     async function loadDepartments() {
       try {
-        const response = await fetch("/admin/departments/", {
+        const response = await csrfFetch("/admin/departments/", {
           credentials: "include",
           signal: controller.signal,
         });
@@ -181,7 +182,7 @@ function Courses() {
 
     async function loadTeachers() {
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           "/admin/teachers/search/?status=active&assignable=true",
           {
             credentials: "include",
@@ -239,7 +240,7 @@ function Courses() {
 
     async function loadCourses() {
       try {
-        const response = await fetch(endpoint, {
+        const response = await csrfFetch(endpoint, {
           credentials: "include",
           signal: controller.signal,
         });
@@ -292,7 +293,7 @@ function Courses() {
 
     async function loadDetails() {
       try {
-        const response = await fetch(`/admin/courses/${detailsId}/`, {
+        const response = await csrfFetch(`/admin/courses/${detailsId}/`, {
           credentials: "include",
           signal: controller.signal,
         });
@@ -331,7 +332,7 @@ function Courses() {
 
     async function loadCourseRoster() {
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/courses/${detailsId}/students/`,
           {
             credentials: "include",
@@ -369,7 +370,7 @@ function Courses() {
 
     async function loadAvailableStudents() {
       try {
-        const response = await fetch("/student/", {
+        const response = await csrfFetch("/student/", {
           credentials: "include",
           signal: controller.signal,
         });
@@ -495,7 +496,7 @@ function Courses() {
 
     setIsSaving(true);
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         modalMode === "edit"
           ? `/admin/courses/${editingId}/update/`
           : "/admin/courses/create/",
@@ -537,15 +538,10 @@ function Courses() {
     }
 
     const csrfToken = getCsrfToken();
-    if (!csrfToken) {
-      setActionError("Security token unavailable. Refresh the page and try again.");
-      return;
-    }
-
     setDeletingId(course.id);
     setActionError("");
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/courses/${course.id}/delete/`,
         {
           method: "DELETE",
@@ -598,18 +594,11 @@ function Courses() {
     }
 
     const csrfToken = getCsrfToken();
-    if (!csrfToken) {
-      setStudentActionError(
-        "Security token unavailable. Refresh the page and try again."
-      );
-      return;
-    }
-
     setIsAssigningStudents(true);
     setStudentActionError("");
     setStudentActionMessage("");
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/courses/${detailsId}/students/`,
         {
           method: "POST",
@@ -666,18 +655,11 @@ function Courses() {
     }
 
     const csrfToken = getCsrfToken();
-    if (!csrfToken) {
-      setStudentActionError(
-        "Security token unavailable. Refresh the page and try again."
-      );
-      return;
-    }
-
     setRemovingStudentId(student.student_id);
     setStudentActionError("");
     setStudentActionMessage("");
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/courses/${detailsId}/students/${encodeURIComponent(student.student_id)}/`,
         {
           method: "DELETE",

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import "./style.css";
+import { csrfFetch } from "../../utils/csrf.js";
 
 const initialForm = {
   full_name: "",
@@ -133,9 +134,8 @@ export default function StudentRegistration({ onBack }) {
 
     setLoading(true);
     try {
-      const response = await fetch("/register/", {
+      const response = await csrfFetch("/register/", {
         method: "POST",
-        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });

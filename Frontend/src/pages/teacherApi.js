@@ -1,21 +1,6 @@
+import { ensureCsrfToken } from "../utils/csrf.js";
+
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-
-function getCsrfToken() {
-  const csrfCookie = document.cookie
-    .split(";")
-    .map((cookie) => cookie.trim())
-    .find((cookie) => cookie.startsWith("csrftoken="));
-
-  if (!csrfCookie) {
-    throw new Error("Security token unavailable. Refresh the page and try again.");
-  }
-
-  try {
-    return decodeURIComponent(csrfCookie.slice("csrftoken=".length));
-  } catch {
-    throw new Error("Security token is invalid. Refresh the page and try again.");
-  }
-}
 
 function getResponseExcerpt(responseText, contentType) {
   if (!responseText.trim()) {
@@ -53,7 +38,7 @@ export async function fetchTeacherApi(
   const headers = { ...(options.headers || {}) };
 
   if (!SAFE_METHODS.has(method)) {
-    headers["X-CSRFToken"] = getCsrfToken();
+    headers["X-CSRFToken"] = await ensureCsrfToken();
   }
 
   const response = await fetch(url, {

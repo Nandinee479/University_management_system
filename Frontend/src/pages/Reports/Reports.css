@@ -219,6 +219,35 @@
   min-height: 420px;
 }
 
+.analytics-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.analytics-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid #e8edf4;
+  border-radius: 12px;
+  background: #f7f9fc;
+}
+
+.analytics-metric span {
+  color: #627996;
+  font-size: 13px;
+}
+
+.analytics-metric strong {
+  color: #172b4d;
+  font-size: 22px;
+  font-weight: 700;
+}
+
 .performance-chart {
   position: relative;
   height: 300px;
@@ -243,10 +272,96 @@
   overflow: visible;
 }
 
+.performance-average-line,
+.performance-pass-line {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.performance-average-line {
+  stroke: #347ff5;
+}
+
+.performance-pass-line {
+  stroke: #00a879;
+}
+
+.performance-average-point {
+  fill: #347ff5;
+  stroke: white;
+  stroke-width: 2;
+}
+
+.performance-pass-point {
+  fill: #00a879;
+  stroke: white;
+  stroke-width: 2;
+}
+
 .chart-grid-line {
   stroke: #e8edf5;
   stroke-width: 1;
   stroke-dasharray: 3 4;
+}
+
+.performance-x-labels {
+  display: grid;
+  gap: 3px;
+  text-align: center;
+}
+
+.performance-x-labels span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.performance-chart-legend {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  margin-top: 12px;
+  color: #627996;
+  font-size: 13px;
+}
+
+.performance-chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.performance-chart-legend i,
+.attendance-legend-item i,
+.department-chart-legend i {
+  width: 10px;
+  height: 10px;
+  display: inline-block;
+  border-radius: 50%;
+}
+
+.average-key {
+  background: #347ff5;
+}
+
+.pass-rate-key {
+  background: #00a879;
+}
+
+.attendance-bar,
+.attendance-key {
+  background: #ed9400;
+}
+
+.average-score-bar,
+.average_score-key {
+  background: #347ff5;
+}
+
+.pass-rate-bar,
+.pass_rate-key {
+  background: #00a879;
 }
 
 .target-line {
@@ -256,8 +371,6 @@
 }
 
 .performance-x-labels {
-  display: flex;
-  justify-content: space-between;
   padding: 0 0 0 0;
   color: #8497b5;
   font-size: 13px;
@@ -265,6 +378,10 @@
 
 .attendance-panel {
   min-height: 390px;
+}
+
+.attendance-metrics-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .attendance-donut-area {
@@ -339,6 +456,18 @@
 .attendance-legend-item strong {
   color: #172b4d;
   font-size: 16px;
+}
+
+.present-key {
+  background: #00a879;
+}
+
+.absent-key {
+  background: #e54848;
+}
+
+.late-key {
+  background: #ed9400;
 }
 
 .department-chart-panel {
@@ -465,6 +594,40 @@
 
 .faculty-bar {
   background: #00bd83;
+}
+
+.department-chart-heading {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.department-metric-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #627996;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.department-metric-select select {
+  min-width: 150px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #dbe3ee;
+  border-radius: 10px;
+  background: #fbfcfe;
+  color: #334b6c;
+  font-size: 13px;
+}
+
+.department-bar-pair.single-metric .department-bar {
+  width: min(46px, 60%);
+  max-width: 46px;
+}
+
+.department-chart-note {
+  color: #8497b5;
 }
 
 .unavailable-metrics-panel {
@@ -776,6 +939,11 @@
     grid-template-columns: 1fr;
   }
 
+  .analytics-metrics-grid,
+  .attendance-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
   .reports-controls {
     align-items: stretch;
     flex-direction: column;
@@ -819,6 +987,11 @@
 
   .performance-x-labels {
     font-size: 11px;
+  }
+
+  .performance-chart-legend {
+    gap: 12px;
+    font-size: 12px;
   }
 
   .department-chart {

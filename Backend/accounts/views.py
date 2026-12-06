@@ -9,7 +9,7 @@ from django.core.validators import validate_email
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
+from django.views.decorators.csrf import ensure_csrf_cookie
 from .models import (
     Attendance,
     ClassSchedule,
@@ -349,7 +349,6 @@ def pending_students(request):
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def approve_student(request, username):
     if request.method != "POST":
@@ -375,7 +374,6 @@ def approve_student(request, username):
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def reject_student(request, username):
     if request.method != "POST":
@@ -683,7 +681,6 @@ def student_notices(request):
     })
 
 
-@csrf_exempt
 @role_required('admin')
 def create_student(request):
     if request.method != 'POST':
@@ -801,7 +798,6 @@ def test_create_student(request):
             });
         </script>
     """)
-@csrf_exempt
 @role_required('admin')
 def update_student(request, student_id):
     if request.method != 'PUT':
@@ -859,7 +855,6 @@ def update_student(request, student_id):
         return JsonResponse({'error': 'Invalid JSON'}, status=400)
 
 
-@csrf_exempt
 @role_required('admin')
 def delete_student(request, student_id):
     if request.method != 'DELETE':
@@ -1012,7 +1007,7 @@ def student_courses(request, student_id):
 
     return JsonResponse(data, safe=False)
 
-@csrf_exempt
+@ensure_csrf_cookie
 def register_user(request):
     def registration_error(message, status=400):
         return JsonResponse(
@@ -1372,7 +1367,7 @@ def test_register(request):
         </script>
     """)
 
-@csrf_exempt
+@ensure_csrf_cookie
 def logout_user(request):
     if request.method != "POST":
         return JsonResponse({"error": "Only POST method is allowed"}, status=405)
@@ -1380,7 +1375,7 @@ def logout_user(request):
     return JsonResponse({"success": True, "message": "Logout successful"})
 
 
-@csrf_exempt
+@ensure_csrf_cookie
 def login_user(request):
     if request.method != "POST":
         return JsonResponse(
@@ -1558,7 +1553,6 @@ def all_teachers(request):
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def create_teacher(request):
     if request.method != "POST":
@@ -1881,7 +1875,6 @@ def teacher_details(request, username):
         "join_date": teacher.join_date,
         "status": teacher.status,
     })
-@csrf_exempt
 @role_required("admin")
 def update_teacher(request, username):
     if request.method != "PUT":
@@ -1974,7 +1967,6 @@ def update_teacher(request, username):
         "username": teacher.user.username,
     })
 
-@csrf_exempt
 @role_required("admin")
 def delete_teacher(request, username):
     if request.method != "DELETE":
@@ -1999,7 +1991,6 @@ def delete_teacher(request, username):
     })
 
 
-@csrf_exempt
 @role_required("teacher")
 def change_teacher_password(request):
     if request.method != "POST":
@@ -2070,7 +2061,6 @@ def change_teacher_password(request):
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def approve_teacher(request, username):
     if request.method != "POST":
@@ -2126,7 +2116,6 @@ def test_approve_teacher(request):
         }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def reject_teacher(request, username):
     if request.method != "POST":
@@ -2259,7 +2248,6 @@ def test_delete_teacher(request):
         }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def create_department(request):
     if request.method != "POST":
@@ -3412,7 +3400,6 @@ def test_department_details(request):
         }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def update_department(request, department_id):
     if request.method != "PUT":
@@ -3564,7 +3551,6 @@ def test_update_department(request):
         }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def delete_department(request, department_id):
     if request.method != "DELETE":
@@ -4462,6 +4448,149 @@ def test_search_notices(request):
             }
         </script>
     """)
+def _percentage(numerator, denominator):
+    return round(float(numerator * 100 / denominator), 2) if denominator else 0
+
+
+def _published_result_summary(results_queryset):
+    total_results = 0
+    total_obtained = 0
+    total_maximum = 0
+    passed_results = 0
+
+    for marks_obtained, total_marks in results_queryset.values_list(
+        "marks_obtained",
+        "total_marks",
+    ).iterator():
+        total_results += 1
+        passed = total_marks > 0 and marks_obtained * 100 >= total_marks * 50
+        if passed:
+            passed_results += 1
+        if total_marks > 0:
+            total_obtained += marks_obtained
+            total_maximum += total_marks
+
+    return {
+        "total_published_results": total_results,
+        "average_score": _percentage(total_obtained, total_maximum),
+        "pass_rate": _percentage(passed_results, total_results),
+    }
+
+
+def _published_result_analytics():
+    total_results = 0
+    total_obtained = 0
+    total_maximum = 0
+    passed_results = 0
+    monthly_totals = {}
+
+    published_results = Result.objects.filter(
+        status="published",
+    ).values_list(
+        "exam_date",
+        "marks_obtained",
+        "total_marks",
+    )
+    for exam_date, marks_obtained, total_marks in published_results.iterator():
+        total_results += 1
+
+        passed = (
+            total_marks > 0
+            and marks_obtained * 100 >= total_marks * 50
+        )
+        if passed:
+            passed_results += 1
+
+        month = exam_date.strftime("%Y-%m")
+        month_totals = monthly_totals.setdefault(
+            month,
+            {
+                "total_results": 0,
+                "total_obtained": 0,
+                "total_maximum": 0,
+                "passed_results": 0,
+            },
+        )
+        month_totals["total_results"] += 1
+        if total_marks > 0:
+            total_obtained += marks_obtained
+            total_maximum += total_marks
+            month_totals["total_obtained"] += marks_obtained
+            month_totals["total_maximum"] += total_marks
+        month_totals["passed_results"] += int(passed)
+
+    monthly_trend = []
+    for month, values in sorted(monthly_totals.items()):
+        monthly_trend.append({
+            "month": month,
+            "total_results": values["total_results"],
+            "average_score": _percentage(
+                values["total_obtained"],
+                values["total_maximum"],
+            ),
+            "pass_rate": _percentage(
+                values["passed_results"],
+                values["total_results"],
+            ),
+        })
+
+    return {
+        "total_published_results": total_results,
+        "average_score": _percentage(total_obtained, total_maximum),
+        "pass_rate": _percentage(passed_results, total_results),
+        "monthly_trend": monthly_trend,
+    }
+
+
+def _department_attendance_percentage(department):
+    counts = Attendance.objects.filter(course__department=department).aggregate(
+        total_records=Count("id"),
+        present=Count("id", filter=Q(status="present")),
+    )
+    return _percentage(counts["present"] or 0, counts["total_records"] or 0)
+
+
+def _department_academic_metrics(department):
+    total_students = Student.objects.filter(
+        department=department.name
+    ).count()
+
+    total_teachers = Teacher.objects.filter(
+        department=department.name,
+        status="active",
+        user__userprofile__status="approved"
+    ).count()
+
+    total_courses = Course.objects.filter(
+        department=department
+    ).count()
+
+    attendance = _department_attendance_percentage(department)
+    published_results = Result.objects.filter(
+        course__department=department,
+        status="published",
+    )
+    performance = _published_result_summary(published_results)
+
+    has_academic_data = (
+        Attendance.objects.filter(course__department=department).exists()
+        or performance["total_published_results"] > 0
+    )
+
+    return {
+        "department": department.code,
+        "department_name": department.name,
+        "students": total_students,
+        "faculty": total_teachers,
+        "courses": total_courses,
+        "attendance": attendance,
+        "average_score": performance["average_score"],
+        "pass_rate": performance["pass_rate"],
+        "total_published_results": performance["total_published_results"],
+        "status": "Has data" if has_academic_data else "No data",
+    }
+
+
 @role_required("admin")
 def admin_dashboard(request):
     if request.method != "GET":
@@ -4490,6 +4619,7 @@ def admin_dashboard(request):
         role="teacher",
         status="pending"
     ).count()
+    performance = _published_result_analytics()
 
     return JsonResponse({
         "success": True,
@@ -4502,8 +4632,8 @@ def admin_dashboard(request):
             "total_notices": total_notices,
             "pending_teachers": pending_teachers,
             "attendance_rate": None,
-            "average_score": None,
-            "pass_rate": None,
+            "average_score": performance["average_score"],
+            "pass_rate": performance["pass_rate"],
         }
     })
 def test_admin_dashboard(request):
@@ -4532,35 +4662,11 @@ def department_academic_summary(request):
             status=405
         )
 
-    departments = Department.objects.all()
-
-    summary = []
-
-    for department in departments:
-        total_students = Student.objects.filter(
-            department=department.name
-        ).count()
-
-        total_teachers = Teacher.objects.filter(
-            department=department.name,
-            status="active",
-            user__userprofile__status="approved"
-        ).count()
-
-        total_courses = Course.objects.filter(
-            department=department
-        ).count()
-
-        summary.append({
-            "department": department.code,
-            "department_name": department.name,
-            "students": total_students,
-            "faculty": total_teachers,
-            "courses": total_courses,
-            "attendance": None,
-            "average_score": None,
-            "status": "No data"
-        })
+    departments = Department.objects.all().order_by("code")
+    summary = [
+        _department_academic_metrics(department)
+        for department in departments
+    ]
 
     return JsonResponse({
         "success": True,
@@ -4617,12 +4723,13 @@ def performance_trend(request):
             status=405
         )
 
+    performance = _published_result_analytics()
     return JsonResponse({
         "success": True,
         "performance_trend": {
-            "available": False,
-            "message": "Exam and Result data is not available yet.",
-            "data": None
+            "available": True,
+            "message": "Published result analytics loaded successfully.",
+            "data": performance,
         }
     })
 def test_performance_trend(request):
@@ -4932,24 +5039,20 @@ def department_comparison(request):
             status=405
         )
 
-    departments = Department.objects.all()
-
+    departments = Department.objects.all().order_by("code")
     comparison = []
-
     for department in departments:
+        metrics = _department_academic_metrics(department)
         comparison.append({
-            "department": department.code,
-            "students": Student.objects.filter(
-                department=department.name
-            ).count(),
-            "faculty": Teacher.objects.filter(
-                department=department.name,
-                status="active",
-                user__userprofile__status="approved"
-            ).count(),
-            "courses": Course.objects.filter(
-                department=department
-            ).count()
+            "department": metrics["department"],
+            "students": metrics["students"],
+            "faculty": metrics["faculty"],
+            "courses": metrics["courses"],
+            "attendance": metrics["attendance"],
+            "average_score": metrics["average_score"],
+            "pass_rate": metrics["pass_rate"],
+            "total_published_results": metrics["total_published_results"],
+            "status": metrics["status"],
         })
 
     return JsonResponse({

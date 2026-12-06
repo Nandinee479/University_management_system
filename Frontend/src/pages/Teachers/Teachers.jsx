@@ -57,7 +57,7 @@ function Teachers() {
         if (statusFilter) params.set("status", statusFilter);
         const query = params.toString();
 
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/teachers/search/${query ? `?${query}` : ""}`,
           {
           credentials: "include",
@@ -146,7 +146,7 @@ function Teachers() {
       setTeacherDetails(null);
 
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/teachers/${encodeURIComponent(selectedTeacherUsername)}/`,
           {
             method: "GET",
@@ -281,7 +281,7 @@ function Teachers() {
       setSubmitError("");
 
       try {
-        const response = await fetch(
+        const response = await csrfFetch(
           `/admin/teachers/${encodeURIComponent(editingId)}/update/`,
           {
             method: "PUT",
@@ -348,7 +348,7 @@ function Teachers() {
     setSubmitError("");
 
     try {
-      const response = await fetch("/admin/teachers/create/", {
+      const response = await csrfFetch("/admin/teachers/create/", {
         method: "POST",
         credentials: "include",
         headers: {
@@ -425,7 +425,7 @@ function Teachers() {
     setSuccessMessage("");
 
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/teachers/${encodeURIComponent(username)}/delete/`,
         {
           method: "DELETE",

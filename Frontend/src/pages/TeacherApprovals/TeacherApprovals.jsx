@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { csrfFetch } from "../../utils/csrf.js";
 import "./TeacherApprovals.css";
 
 function getInitials(name) {
@@ -45,7 +46,7 @@ function TeacherApprovals() {
       setLoadError("");
 
       try {
-        const response = await fetch("/admin/pending-teachers/", {
+        const response = await csrfFetch("/admin/pending-teachers/", {
           credentials: "include",
           signal: controller.signal,
         });
@@ -136,7 +137,7 @@ function TeacherApprovals() {
     setActionMessage("");
 
     try {
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/${decision}-teacher/${encodeURIComponent(teacher.username)}/`,
         {
           method: "POST",

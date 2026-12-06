@@ -1,5 +1,6 @@
 import json
 from datetime import date, time
+from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.db import connection
@@ -314,8 +315,22 @@ class RegistrationApiTests(TestCase):
         payload.update(overrides)
         return payload
 
-    def post_registration(self, payload):
-        return self.client.post(
+    def post_registration(self, payload, *, csrf=False, origin=None):
+        client = self.client
+        if csrf:
+            client = Client(enforce_csrf_checks=True)
+            client.get("/login/")  # prime CSRF cookie (ensure_csrf_cookie)
+            token = client.cookies["csrftoken"].value
+            extra = {"HTTP_X_CSRFTOKEN": token}
+            if origin:
+                extra["HTTP_ORIGIN"] = origin
+            return client.post(
+                "/register/",
+                data=json.dumps(payload),
+                content_type="application/json",
+                **extra,
+            )
+        return client.post(
             "/register/",
             data=json.dumps(payload),
             content_type="application/json",
@@ -349,6 +364,38 @@ class RegistrationApiTests(TestCase):
         self.assertEqual(student.academic_year, "2025-2026")
         self.assertNotIn("password", response.json())
 
+
+    def test_register_rejects_missing_csrf_and_accepts_valid_token(self):
+        Student.objects.create(name="Roster Student", student_id="S-200", department="CSE")
+        payload = self.student_payload()
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.get("/login/")
+        missing = csrf_client.post(
+            "/register/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(missing.status_code, 403)
+        bad = csrf_client.post(
+            "/register/",
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN="bad-token",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(bad.status_code, 403)
+
+        Student.objects.create(name="Roster Student 2", student_id="S-201", department="CSE")
+        ok = self.post_registration(
+            self.student_payload(username="freshstudent2", email="freshstudent2@example.com", student_id="S-201"),
+            csrf=True,
+            origin="http://localhost:5173",
+        )
+        self.assertEqual(ok.status_code, 200)
+        data = ok.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["role"], "student")
+        self.assertEqual(data["status"], "pending")
     def test_register_teacher_creates_teacher_profile(self):
         response = self.post_registration(self.teacher_payload())
 
@@ -1122,6 +1169,54 @@ class StudentPanelApiTests(TestCase):
             response.json(),
             {"error": "Only GET method is allowed"},
         )
+
+
+    def test_login_logout_require_csrf_and_work_with_valid_token(self):
+        admin = User.objects.create_user(username="csrf-admin", password="test-password")
+        UserProfile.objects.create(user=admin, role="admin", status="approved")
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.get("/login/")  # prime CSRF cookie
+        token = csrf_client.cookies["csrftoken"].value
+
+        missing = csrf_client.post(
+            "/login/",
+            data=json.dumps({"username": "csrf-admin", "password": "test-password"}),
+            content_type="application/json",
+        )
+        self.assertEqual(missing.status_code, 403)
+
+        bad = csrf_client.post(
+            "/login/",
+            data=json.dumps({"username": "csrf-admin", "password": "test-password"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN="bad-token",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(bad.status_code, 403)
+
+        ok = csrf_client.post(
+            "/login/",
+            data=json.dumps({"username": "csrf-admin", "password": "test-password"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(ok.status_code, 200)
+        data = ok.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["role"], "admin")
+
+        logout_missing = csrf_client.post("/logout/", HTTP_ORIGIN="http://localhost:5173")
+        self.assertEqual(logout_missing.status_code, 403)
+
+        logout_ok = csrf_client.post(
+            "/logout/",
+            HTTP_X_CSRFTOKEN=csrf_client.cookies["csrftoken"].value,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(logout_ok.status_code, 200)
+        self.assertTrue(logout_ok.json()["success"])
 
     def test_student_login_requires_approval_and_returns_student_role(self):
         pending_user, pending_profile = self._create_student_profile(
@@ -4264,7 +4359,29 @@ class DashboardApiTests(TestCase):
             403,
         )
 
-    def test_dashboard_returns_count_contract_and_unavailable_metrics(self):
+        student = User.objects.create_user(
+            username="dashboard-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(user=student, role="student")
+        self.client.force_login(student)
+        self.assertEqual(
+            self.client.get("/admin/dashboard/").status_code,
+            403,
+        )
+
+        superuser = User.objects.create_superuser(
+            username="dashboard-superuser",
+            email="dashboard-superuser@example.com",
+            password="test-password",
+        )
+        self.client.force_login(superuser)
+        self.assertEqual(
+            self.client.get("/admin/dashboard/").status_code,
+            200,
+        )
+
+    def test_dashboard_returns_count_contract_and_zero_empty_metrics(self):
         department = Department.objects.create(
             name="Dashboard Department",
             code="DSH",
@@ -4331,10 +4448,324 @@ class DashboardApiTests(TestCase):
                     "total_notices": 1,
                     "pending_teachers": 1,
                     "attendance_rate": None,
-                    "average_score": None,
-                    "pass_rate": None,
+                    "average_score": 0,
+                    "pass_rate": 0,
                 },
             },
+        )
+
+    def test_dashboard_metrics_use_only_published_results(self):
+        department = Department.objects.create(
+            name="Dashboard Performance",
+            code="DSP",
+        )
+        student = Student.objects.create(
+            name="Dashboard Result Student",
+            student_id="DSP-001",
+            department=department.name,
+            semester=1,
+        )
+        teacher_user = User.objects.create_user(
+            username="dashboard-result-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        teacher = Teacher.objects.create(
+            user=teacher_user,
+            full_name="Dashboard Result Teacher",
+            email="dashboard-result-teacher@example.com",
+            phone="555-0401",
+            gender="other",
+            employee_id="T-DASH-1",
+            department=department.name,
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        course = Course.objects.create(
+            course_code="DSP101",
+            title="Dashboard Performance",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=teacher.full_name,
+            instructor_email=teacher.email,
+        )
+        Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Published",
+            marks_obtained="45",
+            total_marks="50",
+            exam_date=date(2026, 12, 1),
+            status="published",
+            created_by=teacher,
+        )
+        Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Draft",
+            marks_obtained="100",
+            total_marks="100",
+            exam_date=date(2026, 12, 2),
+            status="draft",
+            created_by=teacher,
+        )
+        Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Submitted",
+            marks_obtained="0",
+            total_marks="100",
+            exam_date=date(2026, 12, 3),
+            status="submitted",
+            created_by=teacher,
+        )
+
+        response = self.client.get("/admin/dashboard/")
+
+        self.assertEqual(response.status_code, 200)
+        dashboard = response.json()["dashboard"]
+        self.assertEqual(dashboard["total_students"], 1)
+        self.assertEqual(dashboard["total_active_students"], 1)
+        self.assertEqual(dashboard["total_teachers"], 1)
+        self.assertEqual(dashboard["total_departments"], 1)
+        self.assertEqual(dashboard["total_courses"], 1)
+        self.assertEqual(dashboard["total_notices"], 0)
+        self.assertEqual(dashboard["pending_teachers"], 0)
+        self.assertIsNone(dashboard["attendance_rate"])
+        self.assertEqual(dashboard["average_score"], 90.0)
+        self.assertEqual(dashboard["pass_rate"], 100.0)
+
+
+class PublishedResultAnalyticsApiTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="analytics-admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.admin,
+            role="admin",
+            status="approved",
+        )
+
+        self.department = Department.objects.create(
+            name="Analytics Department",
+            code="ANL",
+        )
+        self.teacher_user = User.objects.create_user(
+            username="analytics-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Analytics Teacher",
+            email="analytics-teacher@example.com",
+            phone="555-0410",
+            gender="other",
+            employee_id="T-ANL-1",
+            department=self.department.name,
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.course = Course.objects.create(
+            course_code="ANL101",
+            title="Analytics Course",
+            credits=3,
+            semester=1,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+        )
+        self.student = Student.objects.create(
+            name="Analytics Student",
+            student_id="ANL-001",
+            department=self.department.name,
+            semester=1,
+        )
+
+        self.admin_client = Client()
+        self.admin_client.force_login(self.admin)
+
+    def create_result(
+        self,
+        exam_type,
+        marks_obtained,
+        total_marks,
+        exam_date,
+        status="published",
+    ):
+        return Result.objects.create(
+            student=self.student,
+            course=self.course,
+            exam_type=exam_type,
+            marks_obtained=marks_obtained,
+            total_marks=total_marks,
+            exam_date=exam_date,
+            status=status,
+            created_by=self.teacher,
+        )
+
+    def test_performance_trend_uses_published_results_and_groups_by_month(self):
+        self.create_result(
+            "December High",
+            "40",
+            "50",
+            date(2025, 12, 10),
+        )
+        self.create_result(
+            "December Threshold",
+            "25",
+            "50",
+            date(2025, 12, 20),
+        )
+        self.create_result(
+            "January Below Threshold",
+            "49",
+            "100",
+            date(2026, 1, 5),
+        )
+        self.create_result(
+            "Unpublished Draft",
+            "100",
+            "100",
+            date(2025, 12, 15),
+            status="draft",
+        )
+        self.create_result(
+            "Unpublished Submission",
+            "100",
+            "100",
+            date(2026, 1, 10),
+            status="submitted",
+        )
+
+        response = self.admin_client.get(
+            "/admin/reports/performance-trend/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()["performance_trend"]
+        self.assertTrue(body["available"])
+        self.assertEqual(
+            body["message"],
+            "Published result analytics loaded successfully.",
+        )
+        self.assertEqual(body["data"], {
+            "total_published_results": 3,
+            "average_score": 57.0,
+            "pass_rate": 66.67,
+            "monthly_trend": [
+                {
+                    "month": "2025-12",
+                    "total_results": 2,
+                    "average_score": 65.0,
+                    "pass_rate": 100.0,
+                },
+                {
+                    "month": "2026-01",
+                    "total_results": 1,
+                    "average_score": 49.0,
+                    "pass_rate": 0,
+                },
+            ],
+        })
+
+    def test_empty_dataset_returns_zero_metrics_and_no_months(self):
+        response = self.admin_client.get(
+            "/admin/reports/performance-trend/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["performance_trend"]["data"],
+            {
+                "total_published_results": 0,
+                "average_score": 0,
+                "pass_rate": 0,
+                "monthly_trend": [],
+            },
+        )
+
+    def test_zero_total_marks_do_not_divide_by_zero(self):
+        self.create_result(
+            "Zero Maximum",
+            "0",
+            "0",
+            date(2026, 2, 1),
+        )
+
+        response = self.admin_client.get(
+            "/admin/reports/performance-trend/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["performance_trend"]["data"]
+        self.assertEqual(data["total_published_results"], 1)
+        self.assertEqual(data["average_score"], 0)
+        self.assertEqual(data["pass_rate"], 0)
+        self.assertEqual(data["monthly_trend"], [{
+            "month": "2026-02",
+            "total_results": 1,
+            "average_score": 0,
+            "pass_rate": 0,
+        }])
+
+    def test_performance_analytics_are_admin_and_superuser_only(self):
+        anonymous_response = Client().get(
+            "/admin/reports/performance-trend/"
+        )
+        self.assertEqual(anonymous_response.status_code, 401)
+
+        teacher_client = Client()
+        teacher_client.force_login(self.teacher_user)
+        self.assertEqual(
+            teacher_client.get(
+                "/admin/reports/performance-trend/"
+            ).status_code,
+            403,
+        )
+
+        student_user = User.objects.create_user(
+            username="analytics-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        student_client = Client()
+        student_client.force_login(student_user)
+        self.assertEqual(
+            student_client.get(
+                "/admin/reports/performance-trend/"
+            ).status_code,
+            403,
+        )
+
+        superuser = User.objects.create_superuser(
+            username="analytics-superuser",
+            email="analytics-superuser@example.com",
+            password="test-password",
+        )
+        superuser_client = Client()
+        superuser_client.force_login(superuser)
+        self.assertEqual(
+            superuser_client.get(
+                "/admin/reports/performance-trend/"
+            ).status_code,
+            200,
         )
 
 
@@ -4796,8 +5227,10 @@ class ReportApiTests(TestCase):
                 "students": 2,
                 "faculty": 1,
                 "courses": 1,
-                "attendance": None,
-                "average_score": None,
+                "attendance": 0,
+                "average_score": 0,
+                "pass_rate": 0,
+                "total_published_results": 0,
                 "status": "No data",
             }],
         )
@@ -4810,10 +5243,15 @@ class ReportApiTests(TestCase):
                 "students": 2,
                 "faculty": 1,
                 "courses": 1,
+                "attendance": 0,
+                "average_score": 0,
+                "pass_rate": 0,
+                "total_published_results": 0,
+                "status": "No data",
             }],
         )
 
-    def test_attendance_summary_is_available_and_performance_is_unavailable(self):
+    def test_attendance_and_empty_performance_summaries_are_available(self):
         performance = self.client.get(
             "/admin/reports/performance-trend/"
         ).json()["performance_trend"]
@@ -4821,13 +5259,256 @@ class ReportApiTests(TestCase):
             "/admin/reports/attendance-status/"
         ).json()["attendance_status"]
 
-        self.assertFalse(performance["available"])
-        self.assertIn("not available", performance["message"].lower())
-        self.assertIsNone(performance["data"])
+        self.assertTrue(performance["available"])
+        self.assertIn("loaded", performance["message"].lower())
+        self.assertEqual(performance["data"]["total_published_results"], 0)
+        self.assertEqual(performance["data"]["average_score"], 0)
+        self.assertEqual(performance["data"]["pass_rate"], 0)
+        self.assertEqual(performance["data"]["monthly_trend"], [])
         self.assertTrue(attendance["available"])
         self.assertIn("loaded", attendance["message"].lower())
         self.assertEqual(attendance["data"]["total_records"], 0)
         self.assertEqual(attendance["data"]["attendance_percentage"], 0)
+
+    def test_department_summary_and_comparison_include_scoped_academic_metrics(self):
+        other_department = Department.objects.create(
+            name="Other Department",
+            code="OTH",
+        )
+        empty_department = Department.objects.create(
+            name="Empty Department",
+            code="EMP",
+        )
+
+        # Existing RPT student + a second student in other dept (and one inactive in RPT already exists)
+        Student.objects.create(
+            name="Other Student",
+            student_id="OTH-001",
+            department=other_department.name,
+            semester=1,
+            status="active",
+        )
+
+        # Extra teacher in other department (approved+active counts; pending/inactive must not)
+        other_teacher_user = User.objects.create_user(
+            username="other-report-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=other_teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        other_teacher = Teacher.objects.create(
+            user=other_teacher_user,
+            full_name="Other Report Teacher",
+            email="other-report-teacher@example.com",
+            phone="555-0101",
+            gender="other",
+            department=other_department.name,
+            designation="Lecturer",
+            qualification="MSc",
+            experience=0,
+            status="active",
+        )
+        pending_teacher_user = User.objects.create_user(
+            username="pending-other-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=pending_teacher_user,
+            role="teacher",
+            status="pending",
+        )
+        Teacher.objects.create(
+            user=pending_teacher_user,
+            full_name="Pending Other Teacher",
+            email="pending-other-teacher@example.com",
+            phone="555-0102",
+            gender="other",
+            department=other_department.name,
+            designation="Lecturer",
+            qualification="MSc",
+            experience=0,
+            status="active",
+        )
+
+        rpt_course = Course.objects.get(course_code="RPT101")
+        rpt_course2 = Course.objects.create(
+            course_code="RPT102",
+            title="Reporting Advanced",
+            credits=3,
+            semester=2,
+            department=self.department,
+            instructor_name="Report Teacher",
+            instructor_email="report-teacher@example.com",
+        )
+        other_course = Course.objects.create(
+            course_code="OTH101",
+            title="Other Basics",
+            credits=3,
+            semester=1,
+            department=other_department,
+            instructor_name=other_teacher.full_name,
+            instructor_email=other_teacher.email,
+        )
+
+        rpt_student = Student.objects.get(student_id="RPT-001")
+        other_student = Student.objects.get(student_id="OTH-001")
+
+        # Attendance: only belongs to department's own courses
+        Attendance.objects.create(
+            student=rpt_student,
+            course=rpt_course,
+            date=date(2026, 1, 1),
+            status="present",
+            marked_by=Teacher.objects.get(user=self.teacher_user),
+        )
+        Attendance.objects.create(
+            student=rpt_student,
+            course=rpt_course2,
+            date=date(2026, 1, 2),
+            status="absent",
+            marked_by=Teacher.objects.get(user=self.teacher_user),
+        )
+        # This record is for other department and must not affect RPT
+        Attendance.objects.create(
+            student=other_student,
+            course=other_course,
+            date=date(2026, 1, 1),
+            status="present",
+            marked_by=other_teacher,
+        )
+        Attendance.objects.create(
+            student=other_student,
+            course=other_course,
+            date=date(2026, 1, 2),
+            status="present",
+            marked_by=other_teacher,
+        )
+
+        rpt_teacher = Teacher.objects.get(user=self.teacher_user)
+        # Published results for RPT: 80/100 (pass), 50/100 (pass threshold), total 130/200 => 65%, pass 100%
+        Result.objects.create(
+            student=rpt_student,
+            course=rpt_course,
+            exam_type="Mid",
+            marks_obtained=Decimal("80.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 1, 10),
+            status="published",
+            created_by=rpt_teacher,
+        )
+        Result.objects.create(
+            student=rpt_student,
+            course=rpt_course2,
+            exam_type="Final",
+            marks_obtained=Decimal("50.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 2, 10),
+            status="published",
+            created_by=rpt_teacher,
+        )
+        # Draft/submitted in RPT must be excluded
+        Result.objects.create(
+            student=rpt_student,
+            course=rpt_course,
+            exam_type="Draft",
+            marks_obtained=Decimal("0.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 3, 10),
+            status="draft",
+            created_by=rpt_teacher,
+        )
+        Result.objects.create(
+            student=rpt_student,
+            course=rpt_course,
+            exam_type="Submitted",
+            marks_obtained=Decimal("0.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 4, 10),
+            status="submitted",
+            created_by=rpt_teacher,
+        )
+        # Other department published result must not affect RPT; includes fail case (49%)
+        Result.objects.create(
+            student=other_student,
+            course=other_course,
+            exam_type="Mid",
+            marks_obtained=Decimal("49.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 1, 10),
+            status="published",
+            created_by=other_teacher,
+        )
+        Result.objects.create(
+            student=other_student,
+            course=other_course,
+            exam_type="Final",
+            marks_obtained=Decimal("100.00"),
+            total_marks=Decimal("100.00"),
+            exam_date=date(2026, 2, 10),
+            status="published",
+            created_by=other_teacher,
+        )
+
+        summary_response = self.client.get("/admin/reports/department-summary/")
+        comparison_response = self.client.get("/admin/reports/department-comparison/")
+
+        self.assertEqual(summary_response.status_code, 200)
+        self.assertEqual(comparison_response.status_code, 200)
+
+        summary = {
+            row["department"]: row
+            for row in summary_response.json()["summary"]
+        }
+        comparison = {
+            row["department"]: row
+            for row in comparison_response.json()["comparison"]
+        }
+
+        # Existing count definitions preserved (students count all in dept, faculty active+approved)
+        self.assertEqual(summary["RPT"]["students"], 2)
+        self.assertEqual(summary["RPT"]["faculty"], 1)
+        self.assertEqual(summary["RPT"]["courses"], 2)
+        self.assertEqual(summary["OTH"]["students"], 1)
+        self.assertEqual(summary["OTH"]["faculty"], 1)
+        self.assertEqual(summary["OTH"]["courses"], 1)
+
+        # Attendance scoped to department courses only
+        self.assertEqual(summary["RPT"]["attendance"], 50.0)
+        self.assertEqual(summary["OTH"]["attendance"], 100.0)
+        self.assertEqual(summary["EMP"]["attendance"], 0)
+
+        # Published-only results; draft/submitted excluded; 50% pass threshold
+        self.assertEqual(summary["RPT"]["average_score"], 65.0)
+        self.assertEqual(summary["RPT"]["pass_rate"], 100.0)
+        self.assertEqual(summary["RPT"]["total_published_results"], 2)
+        self.assertEqual(summary["OTH"]["average_score"], 74.5)
+        self.assertEqual(summary["OTH"]["pass_rate"], 50.0)
+        self.assertEqual(summary["OTH"]["total_published_results"], 2)
+
+        # No courses / no records department
+        self.assertEqual(summary["EMP"]["students"], 0)
+        self.assertEqual(summary["EMP"]["faculty"], 0)
+        self.assertEqual(summary["EMP"]["courses"], 0)
+        self.assertEqual(summary["EMP"]["average_score"], 0)
+        self.assertEqual(summary["EMP"]["pass_rate"], 0)
+        self.assertEqual(summary["EMP"]["total_published_results"], 0)
+        self.assertEqual(summary["EMP"]["status"], "No data")
+
+        # Comparison uses same definitions
+        for code in ("RPT", "OTH", "EMP"):
+            self.assertEqual(comparison[code]["students"], summary[code]["students"])
+            self.assertEqual(comparison[code]["faculty"], summary[code]["faculty"])
+            self.assertEqual(comparison[code]["courses"], summary[code]["courses"])
+            self.assertEqual(comparison[code]["attendance"], summary[code]["attendance"])
+            self.assertEqual(comparison[code]["average_score"], summary[code]["average_score"])
+            self.assertEqual(comparison[code]["pass_rate"], summary[code]["pass_rate"])
+            self.assertEqual(
+                comparison[code]["total_published_results"],
+                summary[code]["total_published_results"],
+            )
 
     def test_report_endpoints_only_allow_get(self):
         for path in self.report_paths:

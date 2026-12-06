@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { csrfFetch } from "../../utils/csrf.js";
 import "../Students/Students.css";
 import "./StudentApprovals.css";
 
@@ -35,7 +36,7 @@ function StudentApprovals() {
       setLoadError("");
 
       try {
-        const response = await fetch("/admin/pending-students/", {
+        const response = await csrfFetch("/admin/pending-students/", {
           credentials: "include",
           signal: controller.signal,
         });
@@ -102,7 +103,7 @@ function StudentApprovals() {
     try {
       const endpoint =
         decision === "approve" ? "approve-student" : "reject-student";
-      const response = await fetch(
+      const response = await csrfFetch(
         `/admin/${endpoint}/${encodeURIComponent(student.username)}/`,
         {
           method: "POST",

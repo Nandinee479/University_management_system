@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { csrfFetch } from "../../utils/csrf.js";
 import "../Reports/Reports.css";
 import "./AdminResults.css";
 
@@ -13,7 +14,7 @@ const EMPTY_FILTERS = {
 const RESULT_STATUSES = ["draft", "submitted", "published"];
 
 async function fetchAdminJson(url, options = {}) {
-  const response = await fetch(url, {
+  const response = await csrfFetch(url, {
     ...options,
     credentials: "include",
   });
