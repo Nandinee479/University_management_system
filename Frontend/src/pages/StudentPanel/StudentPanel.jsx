@@ -274,6 +274,9 @@ function StudentCourses({ courses, onRetry }) {
 
 function StudentAttendance({ attendance, onRetry }) {
   const summary = attendance.data?.summary;
+  const courseSummaries = Array.isArray(attendance.data?.course_summaries)
+    ? attendance.data.course_summaries
+    : [];
   const records = attendance.data?.attendance || [];
   return (
     <div className="student-content">
@@ -286,6 +289,32 @@ function StudentAttendance({ attendance, onRetry }) {
             <StatCard icon="✓" label="PRESENT" value={displayValue(summary?.present)} tone="green" />
             <StatCard icon="×" label="ABSENT" value={displayValue(summary?.absent)} tone="rose" />
             <StatCard icon="◷" label="LATE" value={displayValue(summary?.late)} tone="amber" />
+          </section>
+          <section className="student-course-attendance-section" aria-labelledby="student-course-attendance-title">
+            <h3 id="student-course-attendance-title">Course-wise Attendance</h3>
+            {courseSummaries.length === 0 ? (
+              <p className="student-state">No course-wise attendance summaries are available.</p>
+            ) : (
+              <div className="student-course-attendance-grid">
+                {courseSummaries.map((course) => (
+                  <article className="student-card student-course-attendance-card" key={course.course_id}>
+                    <div className="student-course-attendance-heading">
+                      <div>
+                        <h4>{displayValue(course.course_title)}</h4>
+                        <small>{displayValue(course.course_code)}</small>
+                      </div>
+                      <strong>{formatPercent(course.attendance_percentage)}</strong>
+                    </div>
+                    <dl className="student-course-attendance-stats">
+                      <div><dt>Total classes</dt><dd>{displayValue(course.total_classes)}</dd></div>
+                      <div><dt>Present</dt><dd>{displayValue(course.present)}</dd></div>
+                      <div><dt>Absent</dt><dd>{displayValue(course.absent)}</dd></div>
+                      <div><dt>Late</dt><dd>{displayValue(course.late)}</dd></div>
+                    </dl>
+                  </article>
+                ))}
+              </div>
+            )}
           </section>
           <Panel title="Attendance Records">
             {records.length === 0 ? <p className="student-state">No attendance records are available.</p> : (

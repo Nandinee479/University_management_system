@@ -130,6 +130,12 @@ class Attendance(models.Model):
 
 
 class Result(models.Model):
+    STATUS_CHOICES = [
+        ("draft", "Draft"),
+        ("submitted", "Submitted"),
+        ("published", "Published"),
+    ]
+
     student = models.ForeignKey(
         Student,
         on_delete=models.CASCADE,
@@ -144,6 +150,11 @@ class Result(models.Model):
     marks_obtained = models.DecimalField(max_digits=7, decimal_places=2)
     total_marks = models.DecimalField(max_digits=7, decimal_places=2)
     exam_date = models.DateField()
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default="draft",
+    )
     created_by = models.ForeignKey(
         "Teacher",
         on_delete=models.PROTECT,

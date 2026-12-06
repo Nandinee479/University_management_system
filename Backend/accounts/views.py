@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time
 from functools import wraps 
 import json
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
@@ -12,6 +12,7 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from .models import (
     Attendance,
+    ClassSchedule,
     Course,
     Department,
     Enrollment,
@@ -22,9 +23,10 @@ from .models import (
     UserProfile,
 )
 from django.db import IntegrityError, transaction
-from datetime import date
-from django.db.models import Q
-from .teacher_views import grade_for_percentage
+from django.db.models import Count, Q
+from django.utils import timezone
+from django.utils.dateparse import parse_time
+from .teacher_views import grade_for_percentage, serialize_result
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -106,6 +108,42 @@ def _student_attendance_summary(records):
     }
 
 
+def _student_attendance_course_summaries(student, records):
+    summaries = {}
+    for enrollment in Enrollment.objects.filter(student=student).select_related("course"):
+        course = enrollment.course
+        summaries[course.id] = {
+            "course_id": course.id,
+            "course_code": course.course_code,
+            "course_title": course.title,
+            "total_classes": 0,
+            "present": 0,
+            "absent": 0,
+            "late": 0,
+        }
+
+    for record in records:
+        summary = summaries.setdefault(record.course_id, {
+            "course_id": record.course_id,
+            "course_code": record.course.course_code,
+            "course_title": record.course.title,
+            "total_classes": 0,
+            "present": 0,
+            "absent": 0,
+            "late": 0,
+        })
+        summary["total_classes"] += 1
+        summary[record.status] += 1
+
+    course_summaries = list(summaries.values())
+    for summary in course_summaries:
+        total = summary["total_classes"]
+        summary["attendance_percentage"] = (
+            round(summary["present"] * 100.0 / total, 2) if total else 0
+        )
+    return sorted(course_summaries, key=lambda summary: summary["course_code"])
+
+
 def _serialize_student_attendance(record):
     return {
         "id": record.id,
@@ -117,9 +155,10 @@ def _serialize_student_attendance(record):
 
 
 def _student_results_queryset(student):
-    return Result.objects.filter(student=student).select_related(
-        "course"
-    ).order_by("-exam_date", "-updated_at")
+    return Result.objects.filter(
+        student=student,
+        status="published",
+    ).select_related("course").order_by("-exam_date", "-updated_at")
 
 
 def _student_result_percentage(result):
@@ -437,6 +476,10 @@ def student_attendance(request):
         "success": True,
         "total_records": records.count(),
         "summary": _student_attendance_summary(records),
+        "course_summaries": _student_attendance_course_summaries(
+            request.student,
+            records,
+        ),
         "attendance": [
             _serialize_student_attendance(record)
             for record in records
@@ -456,6 +499,174 @@ def student_results(request):
         "summary": _student_results_summary(results),
         "results": [_serialize_student_result(result) for result in results],
     })
+
+
+def _serialize_admin_result(result):
+    data = serialize_result(result)
+    data.pop("editable")
+    data.update({
+        "department": result.course.department.name,
+        "department_code": result.course.department.code,
+        "teacher_id": result.created_by_id,
+        "teacher_name": result.created_by.full_name,
+        "employee_id": result.created_by.employee_id,
+    })
+    return data
+
+
+def _admin_result_filter_id(request, parameter):
+    value = request.GET.get(parameter)
+    if value is None:
+        return None, None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None, JsonResponse(
+            {"success": False, "error": f"{parameter} must be a positive integer"},
+            status=400,
+        )
+    if parsed <= 0:
+        return None, JsonResponse(
+            {"success": False, "error": f"{parameter} must be a positive integer"},
+            status=400,
+        )
+    return parsed, None
+
+
+@role_required("admin")
+def admin_results(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"success": False, "error": "Only GET method is allowed"},
+            status=405,
+        )
+
+    filter_values = {}
+    for parameter in ("course", "student", "teacher"):
+        value, error = _admin_result_filter_id(request, parameter)
+        if error:
+            return error
+        filter_values[parameter] = value
+
+    exam_type = request.GET.get("exam_type")
+    if exam_type is not None:
+        exam_type = exam_type.strip()
+        if not exam_type:
+            return JsonResponse(
+                {"success": False, "error": "exam_type cannot be empty"},
+                status=400,
+            )
+
+    status = request.GET.get("status")
+    if status is not None and status not in dict(Result.STATUS_CHOICES):
+        return JsonResponse(
+            {"success": False, "error": "Invalid result status"},
+            status=400,
+        )
+
+    exam_date = request.GET.get("date")
+    if exam_date is not None:
+        try:
+            parsed_date = datetime.strptime(exam_date, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {"success": False, "error": "date must use YYYY-MM-DD format"},
+                status=400,
+            )
+        if parsed_date.isoformat() != exam_date:
+            return JsonResponse(
+                {"success": False, "error": "date must use YYYY-MM-DD format"},
+                status=400,
+            )
+        exam_date = parsed_date
+
+    results = Result.objects.select_related(
+        "student",
+        "course__department",
+        "created_by",
+    )
+    if filter_values["course"] is not None:
+        results = results.filter(course_id=filter_values["course"])
+    if filter_values["student"] is not None:
+        results = results.filter(student_id=filter_values["student"])
+    if filter_values["teacher"] is not None:
+        results = results.filter(created_by_id=filter_values["teacher"])
+    if exam_type is not None:
+        results = results.filter(exam_type__iexact=exam_type)
+    if status is not None:
+        results = results.filter(status=status)
+    if exam_date is not None:
+        results = results.filter(exam_date=exam_date)
+
+    results = results.order_by("-exam_date", "-updated_at")
+    serialized_results = [_serialize_admin_result(result) for result in results]
+    return JsonResponse({
+        "success": True,
+        "total_results": len(serialized_results),
+        "results": serialized_results,
+    })
+
+
+def _admin_result_transition(request, result_id, target_status, message):
+    if request.method != "POST":
+        return JsonResponse(
+            {"success": False, "error": "Only POST method is allowed"},
+            status=405,
+        )
+    try:
+        result = Result.objects.select_related(
+            "student",
+            "course__department",
+            "created_by",
+        ).get(pk=result_id)
+    except Result.DoesNotExist:
+        return JsonResponse(
+            {"success": False, "error": "Result not found"},
+            status=404,
+        )
+    if result.status != "submitted":
+        return JsonResponse(
+            {"success": False, "error": "Only submitted results can be reviewed"},
+            status=409,
+        )
+
+    updated_at = timezone.now()
+    updated_count = Result.objects.filter(
+        pk=result.pk,
+        status="submitted",
+    ).update(status=target_status, updated_at=updated_at)
+    if not updated_count:
+        return JsonResponse(
+            {"success": False, "error": "Only submitted results can be reviewed"},
+            status=409,
+        )
+    result.status = target_status
+    result.updated_at = updated_at
+    return JsonResponse({
+        "success": True,
+        "message": message,
+        "result": _serialize_admin_result(result),
+    })
+
+
+@role_required("admin")
+def admin_result_publish(request, result_id):
+    return _admin_result_transition(
+        request,
+        result_id,
+        "published",
+        "Result published",
+    )
+
+
+@role_required("admin")
+def admin_result_reject(request, result_id):
+    return _admin_result_transition(
+        request,
+        result_id,
+        "draft",
+        "Result returned to draft",
+    )
 
 
 @approved_student_required
@@ -2546,6 +2757,596 @@ def delete_course(request, course_id):
     })
 
 
+@role_required("admin")
+@ensure_csrf_cookie
+def course_students(request, course_id):
+    if request.method not in {"GET", "POST"}:
+        return JsonResponse(
+            {"error": "Only GET and POST methods are allowed"},
+            status=405,
+        )
+
+    if request.method == "GET":
+        course = get_object_or_404(Course, id=course_id)
+        enrollments = Enrollment.objects.filter(
+            course=course
+        ).select_related("student").order_by(
+            "student__name",
+            "student__student_id",
+        )
+        students = [
+            {
+                "student_id": enrollment.student.student_id,
+                "name": enrollment.student.name,
+                "email": enrollment.student.email,
+                "phone": enrollment.student.phone,
+                "department": enrollment.student.department,
+                "semester": enrollment.student.semester,
+                "status": enrollment.student.status,
+            }
+            for enrollment in enrollments
+        ]
+        return JsonResponse({
+            "success": True,
+            "course_id": course.id,
+            "total_students": len(students),
+            "students": students,
+        })
+
+    with transaction.atomic():
+        course = get_object_or_404(
+            Course.objects.select_for_update(),
+            id=course_id,
+        )
+        data, error = _parse_course_json(request)
+        if error:
+            return error
+
+        if set(data) != {"student_ids"}:
+            return JsonResponse(
+                {"success": False, "error": "Provide only the student_ids field."},
+                status=400,
+            )
+
+        requested_ids = data["student_ids"]
+        if not isinstance(requested_ids, list) or not requested_ids:
+            return JsonResponse(
+                {"success": False, "error": "student_ids must be a non-empty list."},
+                status=400,
+            )
+
+        student_ids = []
+        seen_ids = set()
+        for student_id in requested_ids:
+            if not isinstance(student_id, str) or not student_id.strip():
+                return JsonResponse(
+                    {
+                        "success": False,
+                        "error": "Each student ID must be a non-empty string.",
+                    },
+                    status=400,
+                )
+            normalized_id = student_id.strip()
+            if normalized_id not in seen_ids:
+                student_ids.append(normalized_id)
+                seen_ids.add(normalized_id)
+
+        students_by_id = {
+            student.student_id: student
+            for student in Student.objects.select_for_update().filter(
+                student_id__in=student_ids
+            ).order_by("student_id")
+        }
+        for student_id in student_ids:
+            if student_id not in students_by_id:
+                return JsonResponse(
+                    {
+                        "success": False,
+                        "error": "Student not found.",
+                        "student_id": student_id,
+                    },
+                    status=404,
+                )
+
+        assigned_student_ids = []
+        already_enrolled_student_ids = []
+        for student_id in student_ids:
+            _, created = Enrollment.objects.get_or_create(
+                course=course,
+                student=students_by_id[student_id],
+            )
+            if created:
+                assigned_student_ids.append(student_id)
+            else:
+                already_enrolled_student_ids.append(student_id)
+
+    return JsonResponse({
+        "success": True,
+        "assigned_student_ids": assigned_student_ids,
+        "already_enrolled_student_ids": already_enrolled_student_ids,
+    })
+
+
+@role_required("admin")
+def remove_course_student(request, course_id, student_id):
+    if request.method != "DELETE":
+        return JsonResponse(
+            {"error": "Only DELETE method is allowed"},
+            status=405,
+        )
+
+    with transaction.atomic():
+        course = get_object_or_404(
+            Course.objects.select_for_update(),
+            id=course_id,
+        )
+        student = get_object_or_404(
+            Student.objects.select_for_update(),
+            student_id=student_id,
+        )
+        deleted_count, _ = Enrollment.objects.filter(
+            course=course,
+            student=student,
+        ).delete()
+
+    if not deleted_count:
+        return JsonResponse(
+            {"success": False, "error": "Student is not enrolled in this course."},
+            status=404,
+        )
+
+    return JsonResponse({
+        "success": True,
+        "message": "Student removed from course successfully.",
+        "student_id": student.student_id,
+    })
+
+
+_SCHEDULE_DAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+
+
+def _schedule_error(message, status=400, field=None, conflict=None, schedule_id=None):
+    payload = {"success": False, "error": message}
+    if field:
+        payload["field"] = field
+    if conflict:
+        payload["conflict"] = conflict
+    if schedule_id is not None:
+        payload["conflicting_schedule_id"] = schedule_id
+    return JsonResponse(payload, status=status)
+
+
+def _parse_schedule_json(request):
+    try:
+        data = json.loads(request.body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, _schedule_error("Invalid JSON data")
+    if not isinstance(data, dict):
+        return None, _schedule_error("JSON body must be an object")
+
+    allowed_fields = {
+        "course",
+        "course_id",
+        "day",
+        "start_time",
+        "end_time",
+        "room",
+    }
+    unknown_fields = sorted(set(data) - allowed_fields)
+    if unknown_fields:
+        field = unknown_fields[0]
+        return None, _schedule_error(
+            f"Unsupported schedule field: {field}",
+            field=field,
+        )
+    if "course" in data and "course_id" in data:
+        return None, _schedule_error(
+            "Provide either course or course_id, not both",
+            field="course_id",
+        )
+    return data, None
+
+
+def _positive_schedule_course_id(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        course_id = int(value)
+    except (TypeError, ValueError):
+        return None
+    return course_id if course_id > 0 else None
+
+
+def _parse_schedule_time(value, field):
+    if isinstance(value, time):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = parse_time(value.strip())
+    else:
+        parsed = None
+
+    if parsed is None or parsed.tzinfo is not None:
+        return None, _schedule_error(
+            f"{field} must be a valid time in HH:MM or HH:MM:SS format",
+            field=field,
+        )
+    return parsed, None
+
+
+def _validate_schedule_data(data, schedule=None):
+    course_key_present = "course_id" in data or "course" in data
+    if schedule is None:
+        required_fields = ("day", "start_time", "end_time", "room")
+        for field in required_fields:
+            if field not in data:
+                return None, _schedule_error(
+                    f"{field} is required",
+                    field=field,
+                )
+        if not course_key_present:
+            return None, _schedule_error(
+                "course_id is required",
+                field="course_id",
+            )
+    elif not data:
+        return None, _schedule_error("Provide at least one schedule field")
+
+    raw_course_id = (
+        data.get("course_id", data.get("course"))
+        if course_key_present
+        else schedule.course_id
+    )
+    course_id = _positive_schedule_course_id(raw_course_id)
+    if course_id is None:
+        return None, _schedule_error(
+            "course_id must be a positive integer",
+            field="course_id",
+        )
+
+    raw_day = data.get("day", schedule.day if schedule else None)
+    if not isinstance(raw_day, str) or raw_day.strip().title() not in _SCHEDULE_DAYS:
+        return None, _schedule_error(
+            "day must be one of Monday through Sunday",
+            field="day",
+        )
+    day = raw_day.strip().title()
+
+    start_time, error = _parse_schedule_time(
+        data.get("start_time", schedule.start_time if schedule else None),
+        "start_time",
+    )
+    if error:
+        return None, error
+    end_time, error = _parse_schedule_time(
+        data.get("end_time", schedule.end_time if schedule else None),
+        "end_time",
+    )
+    if error:
+        return None, error
+    if start_time >= end_time:
+        return None, _schedule_error(
+            "start_time must be earlier than end_time",
+            field="end_time",
+        )
+
+    room = data.get("room", schedule.room if schedule else None)
+    if not isinstance(room, str) or not room.strip():
+        return None, _schedule_error(
+            "room is required and cannot be empty",
+            field="room",
+        )
+    room = room.strip()
+    if len(room) > 30:
+        return None, _schedule_error(
+            "room must be 30 characters or fewer",
+            field="room",
+        )
+
+    return {
+        "course_id": course_id,
+        "day": day,
+        "start_time": start_time,
+        "end_time": end_time,
+        "room": room,
+    }, None
+
+
+def _active_schedule_course(course_id):
+    try:
+        course = Course.objects.select_related("assigned_teacher").get(pk=course_id)
+    except Course.DoesNotExist:
+        return None, None, _schedule_error(
+            "Course not found",
+            status=404,
+            field="course_id",
+        )
+
+    if course.assigned_teacher_id is None:
+        return None, None, _schedule_error(
+            "Course must have an assigned active Teacher",
+            field="course_id",
+        )
+
+    teacher, error = _get_assignable_teacher(course.assigned_teacher_id)
+    if error:
+        return None, None, _schedule_error(
+            "Course must have an assigned active and approved Teacher",
+            field="course_id",
+        )
+    course.assigned_teacher = teacher
+    return course, teacher, None
+
+
+def _schedule_conflict_error(
+    course,
+    teacher,
+    day,
+    start_time,
+    end_time,
+    room,
+    exclude_schedule_id=None,
+):
+    conflicts = ClassSchedule.objects.filter(
+        day__iexact=day,
+        start_time__lt=end_time,
+        end_time__gt=start_time,
+    )
+    if exclude_schedule_id is not None:
+        conflicts = conflicts.exclude(pk=exclude_schedule_id)
+
+    conflict_types = (
+        (
+            "course",
+            "course_id",
+            conflicts.filter(course_id=course.id),
+            "Course already has an overlapping schedule on this day",
+        ),
+        (
+            "teacher",
+            "teacher",
+            conflicts.filter(course__assigned_teacher_id=teacher.id),
+            "Assigned Teacher already has an overlapping schedule on this day",
+        ),
+        (
+            "room",
+            "room",
+            conflicts.filter(room__iexact=room),
+            "Room already has an overlapping schedule on this day",
+        ),
+    )
+    for conflict_type, field, query, message in conflict_types:
+        conflict = query.order_by("start_time", "id").first()
+        if conflict:
+            return _schedule_error(
+                message,
+                status=409,
+                field=field,
+                conflict=conflict_type,
+                schedule_id=conflict.id,
+            )
+    return None
+
+
+def _serialize_class_schedule(schedule):
+    teacher = schedule.course.assigned_teacher
+    return {
+        "id": schedule.id,
+        "course_id": schedule.course_id,
+        "course_code": schedule.course.course_code,
+        "course_title": schedule.course.title,
+        "teacher_id": teacher.id if teacher else None,
+        "teacher_name": teacher.full_name if teacher else None,
+        "teacher_employee_id": teacher.employee_id if teacher else None,
+        "day": schedule.day,
+        "start_time": schedule.start_time.strftime("%H:%M"),
+        "end_time": schedule.end_time.strftime("%H:%M"),
+        "room": schedule.room,
+    }
+
+
+def _schedule_filter_id(request, parameter):
+    if parameter not in request.GET:
+        return None, None
+    value = request.GET.get(parameter, "").strip()
+    parsed = _positive_schedule_course_id(value)
+    if parsed is None:
+        return None, _schedule_error(
+            f"{parameter} must be a positive integer",
+            field=parameter,
+        )
+    return parsed, None
+
+
+@role_required("admin")
+@ensure_csrf_cookie
+def admin_schedules(request):
+    if request.method != "GET":
+        return _schedule_error("Only GET method is allowed", status=405)
+
+    course_id, error = _schedule_filter_id(request, "course")
+    if error:
+        return error
+    teacher_id, error = _schedule_filter_id(request, "teacher")
+    if error:
+        return error
+
+    day = request.GET.get("day")
+    if day is not None:
+        if not isinstance(day, str) or day.strip().title() not in _SCHEDULE_DAYS:
+            return _schedule_error(
+                "day must be one of Monday through Sunday",
+                field="day",
+            )
+        day = day.strip().title()
+
+    schedules = ClassSchedule.objects.select_related(
+        "course",
+        "course__assigned_teacher",
+    )
+    if course_id is not None:
+        schedules = schedules.filter(course_id=course_id)
+    if teacher_id is not None:
+        schedules = schedules.filter(course__assigned_teacher_id=teacher_id)
+    if day is not None:
+        schedules = schedules.filter(day__iexact=day)
+
+    day_order = {name: index for index, name in enumerate(_SCHEDULE_DAYS)}
+    schedules = sorted(
+        schedules,
+        key=lambda schedule: (
+            day_order.get(schedule.day.title(), len(_SCHEDULE_DAYS)),
+            schedule.start_time,
+            schedule.id,
+        ),
+    )
+    serialized_schedules = [
+        _serialize_class_schedule(schedule) for schedule in schedules
+    ]
+    return JsonResponse({
+        "success": True,
+        "total_schedules": len(serialized_schedules),
+        "schedules": serialized_schedules,
+    })
+
+
+@role_required("admin")
+def admin_schedule_create(request):
+    if request.method != "POST":
+        return _schedule_error("Only POST method is allowed", status=405)
+
+    data, error = _parse_schedule_json(request)
+    if error:
+        return error
+    values, error = _validate_schedule_data(data)
+    if error:
+        return error
+
+    with transaction.atomic():
+        course, teacher, error = _active_schedule_course(values["course_id"])
+        if error:
+            return error
+        error = _schedule_conflict_error(
+            course,
+            teacher,
+            values["day"],
+            values["start_time"],
+            values["end_time"],
+            values["room"],
+        )
+        if error:
+            return error
+        schedule = ClassSchedule.objects.create(
+            course=course,
+            day=values["day"],
+            start_time=values["start_time"],
+            end_time=values["end_time"],
+            room=values["room"],
+        )
+        schedule = ClassSchedule.objects.select_related(
+            "course",
+            "course__assigned_teacher",
+        ).get(pk=schedule.pk)
+
+    return JsonResponse({
+        "success": True,
+        "message": "Class schedule created successfully",
+        "schedule": _serialize_class_schedule(schedule),
+    }, status=201)
+
+
+@role_required("admin")
+def admin_schedule_update(request, schedule_id):
+    if request.method != "PUT":
+        return _schedule_error("Only PUT method is allowed", status=405)
+
+    data, error = _parse_schedule_json(request)
+    if error:
+        return error
+
+    with transaction.atomic():
+        try:
+            schedule = ClassSchedule.objects.select_for_update().select_related(
+                "course",
+                "course__assigned_teacher",
+            ).get(pk=schedule_id)
+        except ClassSchedule.DoesNotExist:
+            return _schedule_error("Schedule not found", status=404)
+
+        values, error = _validate_schedule_data(data, schedule)
+        if error:
+            return error
+        course, teacher, error = _active_schedule_course(values["course_id"])
+        if error:
+            return error
+        error = _schedule_conflict_error(
+            course,
+            teacher,
+            values["day"],
+            values["start_time"],
+            values["end_time"],
+            values["room"],
+            exclude_schedule_id=schedule.id,
+        )
+        if error:
+            return error
+
+        schedule.course = course
+        schedule.day = values["day"]
+        schedule.start_time = values["start_time"]
+        schedule.end_time = values["end_time"]
+        schedule.room = values["room"]
+        schedule.save(
+            update_fields=(
+                "course",
+                "day",
+                "start_time",
+                "end_time",
+                "room",
+            )
+        )
+        schedule = ClassSchedule.objects.select_related(
+            "course",
+            "course__assigned_teacher",
+        ).get(pk=schedule.pk)
+
+    return JsonResponse({
+        "success": True,
+        "message": "Class schedule updated successfully",
+        "schedule": _serialize_class_schedule(schedule),
+    })
+
+
+@role_required("admin")
+def admin_schedule_delete(request, schedule_id):
+    if request.method != "DELETE":
+        return _schedule_error("Only DELETE method is allowed", status=405)
+
+    with transaction.atomic():
+        try:
+            schedule = ClassSchedule.objects.select_for_update().get(pk=schedule_id)
+        except ClassSchedule.DoesNotExist:
+            return _schedule_error("Schedule not found", status=404)
+        schedule.delete()
+
+    return JsonResponse({
+        "success": True,
+        "message": "Class schedule deleted successfully",
+        "schedule_id": schedule_id,
+    })
+
+
 def test_all_departments(request):
     return HttpResponse("""
         <h2>All Departments Test</h2>
@@ -3846,6 +4647,195 @@ def test_performance_trend(request):
         </script>
     """)
 @role_required("admin")
+def admin_attendance(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"success": False, "error": "Only GET method is allowed"},
+            status=405,
+        )
+
+    records = Attendance.objects.select_related(
+        "student",
+        "course__department",
+        "marked_by",
+    )
+    filters = (
+        ("course", Course, "course_id", "Course"),
+        ("student", Student, "student_id", "Student"),
+        ("teacher", Teacher, "marked_by_id", "Teacher"),
+    )
+    for parameter, model, lookup, label in filters:
+        value = request.GET.get(parameter)
+        if value is None:
+            continue
+        if not value.isdecimal() or int(value) < 1:
+            return JsonResponse(
+                {"success": False, "error": f"{parameter} must be a positive integer"},
+                status=400,
+            )
+        record_id = int(value)
+        if not model.objects.filter(pk=record_id).exists():
+            return JsonResponse(
+                {"success": False, "error": f"{label} not found"},
+                status=404,
+            )
+        records = records.filter(**{lookup: record_id})
+
+    date_value = request.GET.get("date")
+    if date_value is not None:
+        try:
+            attendance_date = date.fromisoformat(date_value)
+        except ValueError:
+            attendance_date = None
+        if attendance_date is None or attendance_date.isoformat() != date_value:
+            return JsonResponse(
+                {"success": False, "error": "date must use YYYY-MM-DD format"},
+                status=400,
+            )
+        records = records.filter(date=attendance_date)
+
+    status_value = request.GET.get("status")
+    if status_value is not None:
+        valid_statuses = {status for status, _ in Attendance.STATUS_CHOICES}
+        if status_value not in valid_statuses:
+            return JsonResponse(
+                {
+                    "success": False,
+                    "error": "status must be present, absent, or late",
+                },
+                status=400,
+            )
+        records = records.filter(status=status_value)
+
+    attendance = [
+        {
+            "id": record.id,
+            "student_pk": record.student_id,
+            "student_name": record.student.name,
+            "student_id": record.student.student_id,
+            "course_id": record.course_id,
+            "course_title": record.course.title,
+            "course_code": record.course.course_code,
+            "department": record.course.department.name,
+            "date": record.date.isoformat(),
+            "status": record.status,
+            "teacher_id": record.marked_by_id,
+            "teacher_name": record.marked_by.full_name,
+            "teacher_employee_id": record.marked_by.employee_id,
+        }
+        for record in records.order_by(
+            "-date",
+            "course__course_code",
+            "student__name",
+            "id",
+        )
+    ]
+    return JsonResponse({
+        "success": True,
+        "total_records": len(attendance),
+        "attendance": attendance,
+    })
+
+
+def _admin_attendance_summary():
+    records = Attendance.objects.all()
+    counts = records.aggregate(
+        total_records=Count("id"),
+        present=Count("id", filter=Q(status="present")),
+        absent=Count("id", filter=Q(status="absent")),
+        late=Count("id", filter=Q(status="late")),
+    )
+    total = counts["total_records"]
+    counts["attendance_percentage"] = (
+        round(counts["present"] * 100.0 / total, 2) if total else 0
+    )
+
+    course_summaries = Course.objects.values(
+        "id",
+        "title",
+        "course_code",
+    ).annotate(
+        total_records=Count("attendance_records"),
+        present=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="present"),
+        ),
+        absent=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="absent"),
+        ),
+        late=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="late"),
+        ),
+    ).order_by("course_code")
+    counts["course_wise_summary"] = [
+        {
+            "course_id": summary["id"],
+            "course_title": summary["title"],
+            "course_code": summary["course_code"],
+            "total_records": summary["total_records"],
+            "present": summary["present"],
+            "absent": summary["absent"],
+            "late": summary["late"],
+            "attendance_percentage": round(
+                summary["present"] * 100.0 / summary["total_records"], 2
+            ) if summary["total_records"] else 0,
+        }
+        for summary in course_summaries
+    ]
+
+    student_summaries = Student.objects.values(
+        "id",
+        "name",
+        "student_id",
+    ).annotate(
+        total_records=Count("attendance_records"),
+        present=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="present"),
+        ),
+        absent=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="absent"),
+        ),
+        late=Count(
+            "attendance_records",
+            filter=Q(attendance_records__status="late"),
+        ),
+    ).order_by("name", "student_id")
+    counts["student_wise_summary"] = [
+        {
+            "student_pk": summary["id"],
+            "student_name": summary["name"],
+            "student_id": summary["student_id"],
+            "total_records": summary["total_records"],
+            "present": summary["present"],
+            "absent": summary["absent"],
+            "late": summary["late"],
+            "attendance_percentage": round(
+                summary["present"] * 100.0 / summary["total_records"], 2
+            ) if summary["total_records"] else 0,
+        }
+        for summary in student_summaries
+    ]
+    return counts
+
+
+@role_required("admin")
+def admin_attendance_summary(request):
+    if request.method != "GET":
+        return JsonResponse(
+            {"success": False, "error": "Only GET method is allowed"},
+            status=405,
+        )
+    return JsonResponse({
+        "success": True,
+        **_admin_attendance_summary(),
+    })
+
+
+@role_required("admin")
 def attendance_status(request):
     if request.method != "GET":
         return JsonResponse(
@@ -3853,12 +4843,13 @@ def attendance_status(request):
             status=405
         )
 
+    summary = _admin_attendance_summary()
     return JsonResponse({
         "success": True,
         "attendance_status": {
-            "available": False,
-            "message": "Attendance data is not available yet.",
-            "data": None
+            "available": True,
+            "message": "Attendance summary loaded successfully.",
+            "data": summary,
         }
     })
 def test_attendance_status(request):

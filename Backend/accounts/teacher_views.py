@@ -3,9 +3,11 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Avg, Count, Q
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from .models import (
@@ -66,6 +68,27 @@ def course_or_error(teacher, course_id):
         ), None
     except (Course.DoesNotExist, ValueError, TypeError):
         return None, JsonResponse({"error": "Course not found or not assigned"}, status=403)
+
+
+def parse_attendance_course_id(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.isdecimal():
+        course_id = int(value)
+        return course_id if course_id > 0 else None
+    return None
+
+
+def parse_attendance_date(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed_date = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return parsed_date if parsed_date.isoformat() == value else None
 
 
 def serialize_course(course):
@@ -268,16 +291,15 @@ def teacher_attendance(request):
 def teacher_attendance_students(request):
     if request.method != "GET":
         return JsonResponse({"error": "Only GET method is allowed"}, status=405)
-    course_id = request.GET.get("course")
+    course_id = parse_attendance_course_id(request.GET.get("course"))
     date_value = request.GET.get("date")
     if not course_id or not date_value:
         return JsonResponse({"error": "course and date are required"}, status=400)
     course, error = course_or_error(request.teacher, course_id)
     if error:
         return error
-    try:
-        attendance_date = datetime.strptime(date_value, "%Y-%m-%d").date()
-    except ValueError:
+    attendance_date = parse_attendance_date(date_value)
+    if attendance_date is None:
         return JsonResponse({"error": "Invalid date format"}, status=400)
     records = Enrollment.objects.filter(course=course).select_related("student").order_by("student__name")
     statuses = dict(Attendance.objects.filter(course=course, date=attendance_date).values_list("student_id", "status"))
@@ -299,49 +321,78 @@ def teacher_attendance_mark(request):
     data, error = parse_json(request)
     if error:
         return error
-    course_id = data.get("course")
+    course_id = parse_attendance_course_id(data.get("course"))
     date_value = data.get("date")
     records = data.get("records")
     if not course_id or not date_value or not isinstance(records, list):
         return JsonResponse({"error": "course, date, and records are required"}, status=400)
-    course, error = course_or_error(request.teacher, course_id)
-    if error:
-        return error
-    try:
-        attendance_date = datetime.strptime(date_value, "%Y-%m-%d").date()
-    except (TypeError, ValueError):
+    attendance_date = parse_attendance_date(date_value)
+    if attendance_date is None:
         return JsonResponse({"error": "Invalid date format"}, status=400)
+
     allowed = {"present", "absent", "late"}
-    enrolled = set(Enrollment.objects.filter(course=course).values_list("student__student_id", flat=True))
+    validated_records = []
+    seen = set()
+    for item in records:
+        if not isinstance(item, dict):
+            return JsonResponse({"error": "Each attendance record must be an object"}, status=400)
+        student_id = item.get("student_id")
+        status_value = item.get("status")
+        if (
+            not isinstance(student_id, str)
+            or not student_id
+            or student_id != student_id.strip()
+            or not isinstance(status_value, str)
+        ):
+            return JsonResponse({"error": "Invalid attendance record"}, status=400)
+        if student_id in seen:
+            return JsonResponse({"error": "Duplicate student attendance record"}, status=400)
+        if status_value not in allowed:
+            return JsonResponse({"error": "Invalid attendance status"}, status=400)
+        seen.add(student_id)
+        validated_records.append((student_id, status_value))
+
     with transaction.atomic():
-        saved = 0
-        seen = set()
-        for item in records:
-            if not isinstance(item, dict):
-                return JsonResponse({"error": "Each attendance record must be an object"}, status=400)
-            student_id = item.get("student_id")
-            status_value = item.get("status")
-            if not isinstance(student_id, str) or not isinstance(status_value, str):
-                return JsonResponse({"error": "Invalid attendance record"}, status=400)
-            if student_id not in enrolled:
-                return JsonResponse({"error": "One or more students are not enrolled in this course"}, status=400)
-            if status_value not in allowed:
-                return JsonResponse({"error": "Invalid attendance status"}, status=400)
-            if student_id in seen:
-                return JsonResponse({"error": "Duplicate student attendance record"}, status=400)
-            seen.add(student_id)
-            try:
-                student = Student.objects.get(student_id=student_id)
-            except Student.DoesNotExist:
-                return JsonResponse({"error": "Student not found"}, status=400)
+        course = Course.objects.select_for_update().filter(
+            id=course_id,
+            assigned_teacher=request.teacher,
+        ).first()
+        if course is None:
+            return JsonResponse({"error": "Course not found or not assigned"}, status=403)
+
+        students = {
+            student.student_id: student
+            for student in Student.objects.select_for_update().filter(
+                student_id__in=[student_id for student_id, _ in validated_records]
+            )
+        }
+        if len(students) != len(validated_records):
+            return JsonResponse({"error": "Student not found"}, status=400)
+
+        enrolled_student_ids = set(
+            Enrollment.objects.select_for_update().filter(
+                course=course,
+                student__student_id__in=students,
+            ).values_list("student__student_id", flat=True)
+        )
+        if enrolled_student_ids != set(students):
+            return JsonResponse(
+                {"error": "One or more students are not enrolled in this course"},
+                status=400,
+            )
+
+        for student_id, status_value in validated_records:
             Attendance.objects.update_or_create(
-                student=student,
+                student=students[student_id],
                 course=course,
                 date=attendance_date,
                 defaults={"status": status_value, "marked_by": request.teacher},
             )
-            saved += 1
-    return JsonResponse({"success": True, "message": "Attendance saved", "saved": saved})
+    return JsonResponse({
+        "success": True,
+        "message": "Attendance saved",
+        "saved": len(validated_records),
+    })
 
 
 @approved_teacher_required
@@ -350,27 +401,33 @@ def teacher_attendance_history(request):
         return JsonResponse({"error": "Only GET method is allowed"}, status=405)
     course_ids = assigned_courses(request.teacher).values_list("id", flat=True)
     records = Attendance.objects.filter(course_id__in=course_ids).select_related("student", "course")
-    course_id = request.GET.get("course")
+    course_id_value = request.GET.get("course")
     date_from = request.GET.get("from")
     date_to = request.GET.get("to")
-    if course_id:
+    if course_id_value:
+        course_id = parse_attendance_course_id(course_id_value)
+        if course_id is None:
+            return JsonResponse({"error": "Invalid course ID"}, status=400)
         course, error = course_or_error(request.teacher, course_id)
         if error:
             return error
         records = records.filter(course=course)
-    try:
-        if date_from:
-            records = records.filter(date__gte=datetime.strptime(date_from, "%Y-%m-%d").date())
-        if date_to:
-            records = records.filter(date__lte=datetime.strptime(date_to, "%Y-%m-%d").date())
-    except ValueError:
-        return JsonResponse({"error": "Invalid date range"}, status=400)
+    if date_from:
+        parsed_date_from = parse_attendance_date(date_from)
+        if parsed_date_from is None:
+            return JsonResponse({"error": "Invalid date range"}, status=400)
+        records = records.filter(date__gte=parsed_date_from)
+    if date_to:
+        parsed_date_to = parse_attendance_date(date_to)
+        if parsed_date_to is None:
+            return JsonResponse({"error": "Invalid date range"}, status=400)
+        records = records.filter(date__lte=parsed_date_to)
     single_date = request.GET.get("date")
     if single_date:
-        try:
-            records = records.filter(date=datetime.strptime(single_date, "%Y-%m-%d").date())
-        except ValueError:
+        parsed_single_date = parse_attendance_date(single_date)
+        if parsed_single_date is None:
             return JsonResponse({"error": "Invalid date format"}, status=400)
+        records = records.filter(date=parsed_single_date)
     records = records.order_by("-date", "course__course_code", "student__name")
     summary = {
         "present": records.filter(status="present").count(),
@@ -421,10 +478,13 @@ def teacher_results(request):
     if search:
         results = results.filter(Q(student__name__icontains=search) | Q(student__student_id__icontains=search))
     results = results.order_by("-exam_date", "-updated_at")
-    return JsonResponse({"success": True, "results": [serialize_result(r) for r in results]})
+    return JsonResponse({
+        "success": True,
+        "results": [serialize_result(result, request.teacher) for result in results],
+    })
 
 
-def serialize_result(result):
+def serialize_result(result, teacher=None):
     percentage = round(float(result.marks_obtained) * 100.0 / float(result.total_marks), 2)
     return {
         "id": result.id,
@@ -439,8 +499,68 @@ def serialize_result(result):
         "percentage": percentage,
         "grade": grade_for_percentage(percentage),
         "exam_date": result.exam_date.isoformat(),
-        "editable": True,
+        "status": result.status,
+        "editable": (
+            result.status == "draft"
+            and (teacher is None or result.created_by_id == teacher.id)
+        ),
     }
+
+
+def parse_result_marks(data):
+    try:
+        marks = Decimal(str(data["marks_obtained"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        return None, None, JsonResponse(
+            {"error": "A valid marks_obtained value is required"},
+            status=400,
+        )
+
+    try:
+        total = Decimal(str(data["total_marks"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        return None, None, JsonResponse(
+            {"error": "A valid total_marks value is required"},
+            status=400,
+        )
+
+    if not marks.is_finite():
+        return None, None, JsonResponse(
+            {"error": "Marks obtained must be a finite number"},
+            status=400,
+        )
+    if not total.is_finite():
+        return None, None, JsonResponse(
+            {"error": "Total marks must be a finite number"},
+            status=400,
+        )
+    if marks < 0:
+        return None, None, JsonResponse(
+            {"error": "Marks cannot be negative"},
+            status=400,
+        )
+    if total <= 0:
+        return None, None, JsonResponse(
+            {"error": "Total marks must be positive"},
+            status=400,
+        )
+    if marks > total:
+        return None, None, JsonResponse(
+            {"error": "Marks obtained cannot exceed total marks"},
+            status=400,
+        )
+    for field_name, value in (
+        ("marks_obtained", marks),
+        ("total_marks", total),
+    ):
+        try:
+            Result._meta.get_field(field_name).clean(value, None)
+        except ValidationError as error:
+            return None, None, JsonResponse(
+                {"error": f"{field_name}: {'; '.join(error.messages)}"},
+                status=400,
+            )
+    return marks, total, None
 
 
 @approved_teacher_required
@@ -454,37 +574,41 @@ def teacher_result_create(request):
         course_id = data["course"]
         student_id = data["student_id"]
         exam_type = data["exam_type"].strip()
-        marks = Decimal(str(data["marks_obtained"]))
-        total = Decimal(str(data["total_marks"]))
         exam_date = datetime.strptime(data["exam_date"], "%Y-%m-%d").date()
-    except (KeyError, AttributeError, InvalidOperation, TypeError, ValueError):
+    except (KeyError, AttributeError, TypeError, ValueError):
         return JsonResponse({"error": "Invalid result fields"}, status=400)
     if not exam_type:
         return JsonResponse({"error": "Exam type is required"}, status=400)
-    if marks < 0:
-        return JsonResponse({"error": "Marks cannot be negative"}, status=400)
-    if total <= 0:
-        return JsonResponse({"error": "Total marks must be positive"}, status=400)
-    if marks > total:
-        return JsonResponse({"error": "Marks obtained cannot exceed total marks"}, status=400)
+    if not isinstance(student_id, str) or not student_id.strip():
+        return JsonResponse({"error": "A valid student_id is required"}, status=400)
+    marks, total, error = parse_result_marks(data)
+    if error:
+        return error
     course, error = course_or_error(request.teacher, course_id)
     if error:
         return error
     try:
-        student = Student.objects.get(student_id=student_id)
+        student = Student.objects.get(student_id=student_id.strip())
     except Student.DoesNotExist:
         return JsonResponse({"error": "Student not found"}, status=400)
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "A valid student_id is required"}, status=400)
     if not Enrollment.objects.filter(student=student, course=course).exists():
         return JsonResponse({"error": "Student is not enrolled in this course"}, status=400)
     try:
-        result = Result.objects.create(
-            student=student, course=course, exam_type=exam_type,
-            marks_obtained=marks, total_marks=total, exam_date=exam_date,
-            created_by=request.teacher,
-        )
+        with transaction.atomic():
+            result = Result.objects.create(
+                student=student, course=course, exam_type=exam_type,
+                marks_obtained=marks, total_marks=total, exam_date=exam_date,
+                created_by=request.teacher,
+            )
     except IntegrityError:
         return JsonResponse({"error": "Duplicate result entry for this student, course, exam type, and date"}, status=409)
-    return JsonResponse({"success": True, "message": "Marks saved", "result": serialize_result(result)}, status=201)
+    return JsonResponse({
+        "success": True,
+        "message": "Marks saved",
+        "result": serialize_result(result, request.teacher),
+    }, status=201)
 
 
 def owned_result(request, result_id):
@@ -504,29 +628,59 @@ def teacher_result_update(request, result_id):
     result, error = owned_result(request, result_id)
     if error:
         return error
+    if result.status != "draft":
+        return JsonResponse(
+            {"error": "Only draft results can be updated"},
+            status=409,
+        )
     data, error = parse_json(request)
     if error:
         return error
     try:
-        marks = Decimal(str(data["marks_obtained"]))
-        total = Decimal(str(data["total_marks"]))
         exam_type = data.get("exam_type", result.exam_type).strip()
         exam_date = datetime.strptime(data.get("exam_date", result.exam_date.isoformat()), "%Y-%m-%d").date()
-    except (KeyError, AttributeError, InvalidOperation, TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return JsonResponse({"error": "Invalid result fields"}, status=400)
     if not exam_type:
         return JsonResponse({"error": "Exam type is required"}, status=400)
-    if marks < 0 or total <= 0 or marks > total:
-        return JsonResponse({"error": "Invalid marks values"}, status=400)
+    marks, total, error = parse_result_marks(data)
+    if error:
+        return error
     result.exam_type = exam_type
     result.marks_obtained = marks
     result.total_marks = total
     result.exam_date = exam_date
+    updated_at = timezone.now()
     try:
-        result.save()
+        with transaction.atomic():
+            updated_count = Result.objects.filter(
+                pk=result.pk,
+                status="draft",
+                created_by=request.teacher,
+                course_id__in=assigned_courses(request.teacher).values_list(
+                    "id",
+                    flat=True,
+                ),
+            ).update(
+                exam_type=exam_type,
+                marks_obtained=marks,
+                total_marks=total,
+                exam_date=exam_date,
+                updated_at=updated_at,
+            )
     except IntegrityError:
         return JsonResponse({"error": "Duplicate result entry"}, status=409)
-    return JsonResponse({"success": True, "message": "Marks updated", "result": serialize_result(result)})
+    if not updated_count:
+        return JsonResponse(
+            {"error": "Only your draft results can be updated"},
+            status=409,
+        )
+    result.updated_at = updated_at
+    return JsonResponse({
+        "success": True,
+        "message": "Marks updated",
+        "result": serialize_result(result, request.teacher),
+    })
 
 
 @approved_teacher_required
@@ -536,8 +690,62 @@ def teacher_result_delete(request, result_id):
     result, error = owned_result(request, result_id)
     if error:
         return error
-    result.delete()
+    if result.status != "draft":
+        return JsonResponse(
+            {"error": "Only draft results can be deleted"},
+            status=409,
+        )
+    deleted_count, _ = Result.objects.filter(
+        pk=result.pk,
+        status="draft",
+        created_by=request.teacher,
+        course_id__in=assigned_courses(request.teacher).values_list(
+            "id",
+            flat=True,
+        ),
+    ).delete()
+    if not deleted_count:
+        return JsonResponse(
+            {"error": "Only your draft results can be deleted"},
+            status=409,
+        )
     return JsonResponse({"success": True, "message": "Marks deleted"})
+
+
+@approved_teacher_required
+def teacher_result_submit(request, result_id):
+    if request.method != "POST":
+        return JsonResponse({"error": "Only POST method is allowed"}, status=405)
+    result, error = owned_result(request, result_id)
+    if error:
+        return error
+    if result.status != "draft":
+        return JsonResponse(
+            {"error": "Only draft results can be submitted"},
+            status=409,
+        )
+    updated_at = timezone.now()
+    updated_count = Result.objects.filter(
+        pk=result.pk,
+        status="draft",
+        created_by=request.teacher,
+        course_id__in=assigned_courses(request.teacher).values_list(
+            "id",
+            flat=True,
+        ),
+    ).update(status="submitted", updated_at=updated_at)
+    if not updated_count:
+        return JsonResponse(
+            {"error": "Only your draft results can be submitted"},
+            status=409,
+        )
+    result.status = "submitted"
+    result.updated_at = updated_at
+    return JsonResponse({
+        "success": True,
+        "message": "Result submitted for review",
+        "result": serialize_result(result, request.teacher),
+    })
 
 
 @approved_teacher_required

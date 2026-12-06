@@ -467,6 +467,217 @@
   grid-column: 1 / -1;
 }
 
+.course-roster-open {
+  max-width: 900px;
+}
+
+.course-details-management {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding-top: 20px;
+  margin-top: 22px;
+  border-top: 1px solid #edf1f6;
+}
+
+.course-details-management h3 {
+  margin: 0 0 5px;
+  color: #263e5e;
+  font-size: 16px;
+}
+
+.course-details-management p {
+  margin: 0;
+  color: #7185a5;
+  font-size: 13px;
+}
+
+.course-details-management button {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.course-roster-manager {
+  margin-top: 18px;
+}
+
+.course-roster-success {
+  padding: 11px 13px;
+  margin-bottom: 14px;
+  border: 1px solid #b9e3ca;
+  border-radius: 8px;
+  background: #f1fbf4;
+  color: #276843;
+  font-size: 13px;
+}
+
+.course-roster-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.course-roster-card {
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid #e8edf4;
+  border-radius: 11px;
+  background: #fbfcfe;
+}
+
+.course-roster-card-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.course-roster-card-heading h4 {
+  margin: 0;
+  color: #263e5e;
+  font-size: 14px;
+}
+
+.course-roster-card-heading > span {
+  display: inline-flex;
+  min-width: 24px;
+  height: 24px;
+  justify-content: center;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #155df5;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.course-roster-status,
+.course-roster-error {
+  margin: 0;
+  color: #7185a5;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.course-roster-error {
+  color: #9c3333;
+}
+
+.course-roster-error button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #155df5;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.course-roster-list,
+.course-student-options {
+  max-height: 250px;
+  overflow: auto;
+  padding: 0;
+  margin: 0;
+}
+
+.course-roster-list {
+  list-style: none;
+}
+
+.course-roster-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid #edf1f6;
+}
+
+.course-student-identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.course-student-identity strong {
+  overflow: hidden;
+  color: #263e5e;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.course-student-identity span {
+  color: #7185a5;
+  font-size: 12px;
+}
+
+.course-roster-remove {
+  flex-shrink: 0;
+  padding: 6px 9px;
+  border: 1px solid #f0caca;
+  border-radius: 7px;
+  background: #fff7f7;
+  color: #9c3333;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.course-roster-remove:disabled,
+.course-assign-students-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.course-student-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.course-modal .course-student-option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 9px;
+  border: 1px solid #e8edf4;
+  border-radius: 8px;
+  background: white;
+  cursor: pointer;
+}
+
+.course-modal .course-student-option input[type="checkbox"] {
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: #2160f5;
+}
+
+.course-assign-students-btn {
+  width: 100%;
+  padding: 10px 14px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 @media (max-width: 700px) {
   .courses-heading {
     flex-direction: column;
@@ -502,6 +713,15 @@
   }
 
   .course-details-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .course-details-management {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .course-roster-columns {
     grid-template-columns: 1fr;
   }
 }

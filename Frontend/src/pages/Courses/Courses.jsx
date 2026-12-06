@@ -101,6 +101,20 @@ function Courses() {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState("");
   const [detailsRetry, setDetailsRetry] = useState(0);
+  const [studentManagerOpen, setStudentManagerOpen] = useState(false);
+  const [courseRoster, setCourseRoster] = useState([]);
+  const [courseRosterLoading, setCourseRosterLoading] = useState(false);
+  const [courseRosterError, setCourseRosterError] = useState("");
+  const [courseRosterRetry, setCourseRosterRetry] = useState(0);
+  const [availableStudents, setAvailableStudents] = useState([]);
+  const [availableStudentsLoading, setAvailableStudentsLoading] = useState(false);
+  const [availableStudentsError, setAvailableStudentsError] = useState("");
+  const [availableStudentsRetry, setAvailableStudentsRetry] = useState(0);
+  const [selectedStudentIds, setSelectedStudentIds] = useState([]);
+  const [isAssigningStudents, setIsAssigningStudents] = useState(false);
+  const [removingStudentId, setRemovingStudentId] = useState("");
+  const [studentActionMessage, setStudentActionMessage] = useState("");
+  const [studentActionError, setStudentActionError] = useState("");
   const courseRequestId = useRef(0);
 
   const activeDepartments = departments.filter(
@@ -308,6 +322,79 @@ function Courses() {
     return () => controller.abort();
   }, [detailsId, detailsRetry]);
 
+  useEffect(() => {
+    if (detailsId === null || !studentManagerOpen) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    async function loadCourseRoster() {
+      try {
+        const response = await fetch(
+          `/admin/courses/${detailsId}/students/`,
+          {
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+        const data = await readApiResponse(response);
+        if (data?.success !== true || !Array.isArray(data.students)) {
+          throw new Error("The server returned an invalid course roster.");
+        }
+        if (!controller.signal.aborted) {
+          setCourseRoster(data.students);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setCourseRosterError(error.message || "Unable to load enrolled students.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setCourseRosterLoading(false);
+        }
+      }
+    }
+
+    loadCourseRoster();
+    return () => controller.abort();
+  }, [detailsId, studentManagerOpen, courseRosterRetry]);
+
+  useEffect(() => {
+    if (detailsId === null || !studentManagerOpen) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    async function loadAvailableStudents() {
+      try {
+        const response = await fetch("/student/", {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        const data = await readApiResponse(response);
+        if (!Array.isArray(data)) {
+          throw new Error("The server returned an invalid student list.");
+        }
+        if (!controller.signal.aborted) {
+          setAvailableStudents(data);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setAvailableStudentsError(error.message || "Unable to load students.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setAvailableStudentsLoading(false);
+        }
+      }
+    }
+
+    loadAvailableStudents();
+    return () => controller.abort();
+  }, [detailsId, studentManagerOpen, availableStudentsRetry]);
+
   function openAddModal() {
     setEditingId(null);
     setForm({ ...emptyForm });
@@ -477,6 +564,151 @@ function Courses() {
       setDeletingId(null);
     }
   }
+
+  function closeDetailsModal() {
+    setStudentManagerOpen(false);
+    setDetailsId(null);
+  }
+
+  function toggleStudentManager() {
+    setStudentActionError("");
+    setStudentActionMessage("");
+    setSelectedStudentIds([]);
+    const shouldOpen = !studentManagerOpen;
+    if (shouldOpen) {
+      setCourseRosterLoading(true);
+      setCourseRosterError("");
+      setAvailableStudentsLoading(true);
+      setAvailableStudentsError("");
+    }
+    setStudentManagerOpen(shouldOpen);
+  }
+
+  function toggleStudentSelection(studentId) {
+    setSelectedStudentIds((selectedIds) =>
+      selectedIds.includes(studentId)
+        ? selectedIds.filter((id) => id !== studentId)
+        : [...selectedIds, studentId]
+    );
+  }
+
+  async function assignSelectedStudents() {
+    if (!detailsId || !selectedStudentIds.length || isAssigningStudents) {
+      return;
+    }
+
+    const csrfToken = getCsrfToken();
+    if (!csrfToken) {
+      setStudentActionError(
+        "Security token unavailable. Refresh the page and try again."
+      );
+      return;
+    }
+
+    setIsAssigningStudents(true);
+    setStudentActionError("");
+    setStudentActionMessage("");
+    try {
+      const response = await fetch(
+        `/admin/courses/${detailsId}/students/`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({ student_ids: selectedStudentIds }),
+        }
+      );
+      const data = await readApiResponse(response);
+      if (
+        data?.success !== true ||
+        !Array.isArray(data.assigned_student_ids) ||
+        !Array.isArray(data.already_enrolled_student_ids)
+      ) {
+        throw new Error("The server returned an invalid assignment response.");
+      }
+
+      const messages = [];
+      if (data.assigned_student_ids.length) {
+        messages.push(
+          `Assigned ${data.assigned_student_ids.length} student(s).`
+        );
+      }
+      if (data.already_enrolled_student_ids.length) {
+        messages.push(
+          `Already enrolled: ${data.already_enrolled_student_ids.join(", ")}.`
+        );
+      }
+      setStudentActionMessage(
+        messages.length ? messages.join(" ") : "No roster changes were needed."
+      );
+      setSelectedStudentIds([]);
+      setCourseRosterRetry((previous) => previous + 1);
+    } catch (error) {
+      setStudentActionError(error.message || "Unable to assign students.");
+    } finally {
+      setIsAssigningStudents(false);
+    }
+  }
+
+  async function removeStudentFromCourse(student) {
+    if (!detailsId || removingStudentId) {
+      return;
+    }
+    if (
+      !window.confirm(
+        `Remove ${student.name} (${student.student_id}) from this course?`
+      )
+    ) {
+      return;
+    }
+
+    const csrfToken = getCsrfToken();
+    if (!csrfToken) {
+      setStudentActionError(
+        "Security token unavailable. Refresh the page and try again."
+      );
+      return;
+    }
+
+    setRemovingStudentId(student.student_id);
+    setStudentActionError("");
+    setStudentActionMessage("");
+    try {
+      const response = await fetch(
+        `/admin/courses/${detailsId}/students/${encodeURIComponent(student.student_id)}/`,
+        {
+          method: "DELETE",
+          credentials: "include",
+          headers: { "X-CSRFToken": csrfToken },
+        }
+      );
+      const data = await readApiResponse(response);
+      if (data?.success !== true) {
+        throw new Error(data.error || "Unable to remove student.");
+      }
+
+      setStudentActionMessage(
+        `${student.name} was removed from this course.`
+      );
+      setCourseRosterRetry((previous) => previous + 1);
+    } catch (error) {
+      setStudentActionError(error.message || "Unable to remove student.");
+    } finally {
+      setRemovingStudentId("");
+    }
+  }
+
+  const enrolledStudentIds = new Set(
+    courseRoster.map((student) => student.student_id)
+  );
+  const studentsToAssign = availableStudents.filter(
+    (student) =>
+      typeof student.student_id === "string" &&
+      !enrolledStudentIds.has(student.student_id)
+  );
 
   const selectedCourseDepartmentIsInactive =
     modalMode === "edit" &&
@@ -655,6 +887,7 @@ function Courses() {
                           onClick={() => {
                             setDetailsError("");
                             setCourseDetails(null);
+                            setStudentManagerOpen(false);
                             setDetailsId(course.id);
                           }}
                           disabled={deletingId === course.id}
@@ -925,10 +1158,10 @@ function Courses() {
       {detailsId !== null && (
         <div
           className="course-modal-overlay"
-          onClick={() => setDetailsId(null)}
+          onClick={closeDetailsModal}
         >
           <div
-            className="course-modal course-details-modal"
+            className={`course-modal course-details-modal${studentManagerOpen ? " course-roster-open" : ""}`}
             onClick={(event) => event.stopPropagation()}
             role="dialog"
             aria-modal="true"
@@ -938,7 +1171,7 @@ function Courses() {
               <h2 id="course-details-title">Course Details</h2>
               <button
                 type="button"
-                onClick={() => setDetailsId(null)}
+                onClick={closeDetailsModal}
                 aria-label="Close course details"
               >
                 ×
@@ -961,45 +1194,217 @@ function Courses() {
               </div>
             ) : (
               courseDetails && (
-                <dl className="course-details-grid">
-                  <div>
-                    <dt>Course code</dt>
-                    <dd>{courseDetails.course_code}</dd>
+                <>
+                  <dl className="course-details-grid">
+                    <div>
+                      <dt>Course code</dt>
+                      <dd>{courseDetails.course_code}</dd>
+                    </div>
+                    <div>
+                      <dt>Title</dt>
+                      <dd>{courseDetails.title}</dd>
+                    </div>
+                    <div>
+                      <dt>Credits</dt>
+                      <dd>{courseDetails.credits}</dd>
+                    </div>
+                    <div>
+                      <dt>Semester</dt>
+                      <dd>Sem {courseDetails.semester}</dd>
+                    </div>
+                    <div>
+                      <dt>Department</dt>
+                      <dd>
+                        {courseDetails.department_name}
+                        {courseDetails.department_code
+                          ? ` (${courseDetails.department_code})`
+                          : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Instructor name</dt>
+                      <dd>{courseDetails.instructor_name}</dd>
+                    </div>
+                    <div>
+                      <dt>Instructor email</dt>
+                      <dd>{courseDetails.instructor_email || "Not provided"}</dd>
+                    </div>
+                    <div className="course-detail-description">
+                      <dt>Description</dt>
+                      <dd>{courseDetails.description || "Not provided"}</dd>
+                    </div>
+                  </dl>
+
+                  <div className="course-details-management">
+                    <div>
+                      <h3>Student roster</h3>
+                      <p>Manage students enrolled in this course.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="course-save-btn"
+                      onClick={toggleStudentManager}
+                      aria-expanded={studentManagerOpen}
+                    >
+                      {studentManagerOpen ? "Hide Student Manager" : "Manage Students"}
+                    </button>
                   </div>
-                  <div>
-                    <dt>Title</dt>
-                    <dd>{courseDetails.title}</dd>
-                  </div>
-                  <div>
-                    <dt>Credits</dt>
-                    <dd>{courseDetails.credits}</dd>
-                  </div>
-                  <div>
-                    <dt>Semester</dt>
-                    <dd>Sem {courseDetails.semester}</dd>
-                  </div>
-                  <div>
-                    <dt>Department</dt>
-                    <dd>
-                      {courseDetails.department_name}
-                      {courseDetails.department_code
-                        ? ` (${courseDetails.department_code})`
-                        : ""}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Instructor name</dt>
-                    <dd>{courseDetails.instructor_name}</dd>
-                  </div>
-                  <div>
-                    <dt>Instructor email</dt>
-                    <dd>{courseDetails.instructor_email || "Not provided"}</dd>
-                  </div>
-                  <div className="course-detail-description">
-                    <dt>Description</dt>
-                    <dd>{courseDetails.description || "Not provided"}</dd>
-                  </div>
-                </dl>
+
+                  {studentManagerOpen && (
+                    <section
+                      className="course-roster-manager"
+                      aria-label={`Manage students for ${courseDetails.course_code}`}
+                    >
+                      {studentActionError && (
+                        <div className="course-modal-error" role="alert">
+                          {studentActionError}
+                        </div>
+                      )}
+                      {studentActionMessage && (
+                        <div className="course-roster-success" role="status">
+                          {studentActionMessage}
+                        </div>
+                      )}
+
+                      <div className="course-roster-columns">
+                        <div className="course-roster-card">
+                          <div className="course-roster-card-heading">
+                            <h4>Enrolled Students</h4>
+                            <span>{courseRoster.length}</span>
+                          </div>
+                          {courseRosterLoading ? (
+                            <p className="course-roster-status" role="status">
+                              Loading enrolled students...
+                            </p>
+                          ) : courseRosterError ? (
+                            <div className="course-roster-error" role="alert">
+                              {courseRosterError}{" "}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCourseRosterLoading(true);
+                                  setCourseRosterError("");
+                                  setCourseRosterRetry((previous) => previous + 1);
+                                }}
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          ) : courseRoster.length ? (
+                            <ul className="course-roster-list">
+                              {courseRoster.map((student) => (
+                                <li
+                                  className="course-roster-row"
+                                  key={student.student_id}
+                                >
+                                  <div className="course-student-identity">
+                                    <strong>{student.name}</strong>
+                                    <span>{student.student_id}</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="course-roster-remove"
+                                    onClick={() =>
+                                      removeStudentFromCourse(student)
+                                    }
+                                    disabled={
+                                      Boolean(removingStudentId) ||
+                                      isAssigningStudents
+                                    }
+                                  >
+                                    {removingStudentId === student.student_id
+                                      ? "Removing..."
+                                      : "Remove"}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="course-roster-status">
+                              No students are enrolled in this course yet.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="course-roster-card">
+                          <div className="course-roster-card-heading">
+                            <h4>Assign Students</h4>
+                          </div>
+                          {availableStudentsLoading ? (
+                            <p className="course-roster-status" role="status">
+                              Loading available students...
+                            </p>
+                          ) : availableStudentsError ? (
+                            <div className="course-roster-error" role="alert">
+                              {availableStudentsError}{" "}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAvailableStudentsLoading(true);
+                                  setAvailableStudentsError("");
+                                  setAvailableStudentsRetry(
+                                    (previous) => previous + 1
+                                  );
+                                }}
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          ) : studentsToAssign.length ? (
+                            <>
+                              <div className="course-student-options">
+                                {studentsToAssign.map((student) => (
+                                  <label
+                                    className="course-student-option"
+                                    key={student.student_id}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedStudentIds.includes(
+                                        student.student_id
+                                      )}
+                                      onChange={() =>
+                                        toggleStudentSelection(
+                                          student.student_id
+                                        )
+                                      }
+                                      disabled={
+                                        isAssigningStudents ||
+                                        Boolean(removingStudentId)
+                                      }
+                                    />
+                                    <span className="course-student-identity">
+                                      <strong>{student.name}</strong>
+                                      <span>{student.student_id}</span>
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                className="course-save-btn course-assign-students-btn"
+                                onClick={assignSelectedStudents}
+                                disabled={
+                                  !selectedStudentIds.length ||
+                                  isAssigningStudents ||
+                                  Boolean(removingStudentId)
+                                }
+                              >
+                                {isAssigningStudents
+                                  ? "Assigning..."
+                                  : `Assign ${selectedStudentIds.length || ""} Student${selectedStudentIds.length === 1 ? "" : "s"}`}
+                              </button>
+                            </>
+                          ) : (
+                            <p className="course-roster-status">
+                              No available students to assign.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  )}
+                </>
               )
             )}
           </div>

@@ -12,6 +12,15 @@ function getPageComponent(pageName, role) {
   if (role === "teacher" && pageName === "Dashboard") {
     return pageModules["./pages/TeacherDashboard/TeacherDashboard.jsx"]?.default ?? null;
   }
+  if (role === "admin" && pageName === "Attendance") {
+    return pageModules["./pages/AdminAttendance/AdminAttendance.jsx"]?.default ?? null;
+  }
+  if (role === "admin" && pageName === "Results") {
+    return pageModules["./pages/AdminResults/AdminResults.jsx"]?.default ?? null;
+  }
+  if (role === "admin" && pageName === "Class Routine") {
+    return pageModules["./pages/AdminSchedule/AdminSchedule.jsx"]?.default ?? null;
+  }
   const folderMap = {
     "Student Approvals": "StudentApprovals",
     "Teacher Approvals": "TeacherApprovals",
@@ -50,6 +59,9 @@ const adminMenuItems = [
   { name: "Student Approvals", icon: "✓" },
   { name: "Departments", icon: "▣" },
   { name: "Courses", icon: "▤" },
+  { name: "Class Routine", icon: "◷" },
+  { name: "Attendance", icon: "✓" },
+  { name: "Results", icon: "▥" },
   { name: "Notices", icon: "♧" },
   { name: "Reports", icon: "⚑" },
 ];

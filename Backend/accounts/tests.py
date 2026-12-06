@@ -2,7 +2,9 @@ import json
 from datetime import date, time
 
 from django.contrib.auth.models import User
-from django.test import Client, TestCase
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import Client, TestCase, TransactionTestCase
 
 from .models import (
     Attendance,
@@ -741,6 +743,7 @@ class StudentPanelApiTests(TestCase):
             total_marks="20.00",
             exam_date=date(2026, 11, 20),
             created_by=self.teacher,
+            status="published",
         )
         Result.objects.create(
             student=self.other_student,
@@ -750,6 +753,7 @@ class StudentPanelApiTests(TestCase):
             total_marks="20.00",
             exam_date=date(2026, 11, 20),
             created_by=self.teacher,
+            status="published",
         )
         self.notice = Notice.objects.create(
             title="Exam schedule",
@@ -929,6 +933,87 @@ class StudentPanelApiTests(TestCase):
             [result["marks_obtained"] for result in results_response.json()["results"]],
             ["18.00"],
         )
+
+    def test_student_attendance_course_summaries_are_private_and_course_wise(self):
+        Attendance.objects.create(
+            student=self.student,
+            course=self.course,
+            date=date(2026, 12, 2),
+            status="absent",
+            marked_by=self.teacher,
+        )
+        Attendance.objects.create(
+            student=self.student,
+            course=self.course,
+            date=date(2026, 12, 3),
+            status="late",
+            marked_by=self.teacher,
+        )
+        second_course = Course.objects.create(
+            course_code="CSE302",
+            title="Algorithms",
+            credits=3,
+            semester=3,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+        )
+        no_attendance_course = Course.objects.create(
+            course_code="CSE303",
+            title="Operating Systems",
+            credits=3,
+            semester=3,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+        )
+        Enrollment.objects.create(student=self.student, course=second_course)
+        Enrollment.objects.create(student=self.student, course=no_attendance_course)
+        Attendance.objects.create(
+            student=self.student,
+            course=second_course,
+            date=date(2026, 12, 1),
+            status="present",
+            marked_by=self.teacher,
+        )
+        Attendance.objects.create(
+            student=self.student,
+            course=second_course,
+            date=date(2026, 12, 2),
+            status="late",
+            marked_by=self.teacher,
+        )
+
+        response = self.client.get("/student/attendance/")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_records"], 5)
+        self.assertEqual(len(body["attendance"]), 5)
+        self.assertEqual(
+            {record["status"] for record in body["attendance"]},
+            {"present", "absent", "late"},
+        )
+        summaries = {
+            summary["course_code"]: summary
+            for summary in body["course_summaries"]
+        }
+        self.assertEqual(summaries["CSE301"], {
+            "course_id": self.course.id,
+            "course_code": "CSE301",
+            "course_title": "Data Structures",
+            "total_classes": 3,
+            "present": 1,
+            "absent": 1,
+            "late": 1,
+            "attendance_percentage": 33.33,
+        })
+        self.assertEqual(summaries["CSE302"]["total_classes"], 2)
+        self.assertEqual(summaries["CSE302"]["present"], 1)
+        self.assertEqual(summaries["CSE302"]["late"], 1)
+        self.assertEqual(summaries["CSE302"]["attendance_percentage"], 50.0)
+        self.assertEqual(summaries["CSE303"]["total_classes"], 0)
+        self.assertEqual(summaries["CSE303"]["attendance_percentage"], 0)
 
     def test_admin_can_list_approve_and_reject_pending_students(self):
         approved_user, approved_profile = self._create_student_profile(
@@ -2360,6 +2445,263 @@ class CourseApiTests(TestCase):
         self.assertFalse(Enrollment.objects.filter(id=enrollment.id).exists())
         self.assertFalse(ClassSchedule.objects.filter(id=schedule.id).exists())
 
+    def test_admin_can_view_course_student_roster(self):
+        course = self.create_course()
+        student = Student.objects.create(
+            name="Enrolled Student",
+            student_id="ST-3101",
+            department="CSE",
+            email="enrolled@example.com",
+            phone="555-0101",
+            semester=3,
+        )
+        Enrollment.objects.create(student=student, course=course)
+
+        response = self.client.get(
+            f"/admin/courses/{course.id}/students/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "success": True,
+            "course_id": course.id,
+            "total_students": 1,
+            "students": [{
+                "student_id": "ST-3101",
+                "name": "Enrolled Student",
+                "email": "enrolled@example.com",
+                "phone": "555-0101",
+                "department": "CSE",
+                "semester": 3,
+                "status": "active",
+            }],
+        })
+
+    def test_admin_can_assign_students_and_duplicate_assignment_is_idempotent(self):
+        course = self.create_course()
+        students = [
+            Student.objects.create(
+                name=f"Student {number}",
+                student_id=f"ST-32{number}",
+                department="CSE",
+                semester=3,
+            )
+            for number in (1, 2)
+        ]
+        payload = json.dumps({
+            "student_ids": [student.student_id for student in students],
+        })
+        endpoint = f"/admin/courses/{course.id}/students/"
+
+        response = self.client.post(
+            endpoint,
+            data=payload,
+            content_type="application/json",
+        )
+        duplicate_response = self.client.post(
+            endpoint,
+            data=payload,
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["assigned_student_ids"],
+            [student.student_id for student in students],
+        )
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertEqual(
+            duplicate_response.json()["already_enrolled_student_ids"],
+            [student.student_id for student in students],
+        )
+        self.assertEqual(
+            Enrollment.objects.filter(course=course).count(),
+            len(students),
+        )
+
+    def test_course_student_assignment_validates_ids_and_resources(self):
+        course = self.create_course()
+        valid_student = Student.objects.create(
+            name="Valid Student",
+            student_id="ST-3002",
+            department="CSE",
+            semester=3,
+        )
+        endpoint = f"/admin/courses/{course.id}/students/"
+
+        invalid_id = self.client.post(
+            endpoint,
+            data=json.dumps({"student_ids": [123]}),
+            content_type="application/json",
+        )
+        missing_student = self.client.post(
+            endpoint,
+            data=json.dumps({"student_ids": ["ST-MISSING"]}),
+            content_type="application/json",
+        )
+        partial_assignment = self.client.post(
+            endpoint,
+            data=json.dumps({
+                "student_ids": [valid_student.student_id, "ST-MISSING"],
+            }),
+            content_type="application/json",
+        )
+        missing_course = self.client.post(
+            "/admin/courses/999999/students/",
+            data=json.dumps({"student_ids": ["ST-MISSING"]}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(invalid_id.status_code, 400)
+        self.assertEqual(
+            invalid_id.json()["error"],
+            "Each student ID must be a non-empty string.",
+        )
+        self.assertEqual(missing_student.status_code, 404)
+        self.assertEqual(missing_student.json()["student_id"], "ST-MISSING")
+        self.assertEqual(partial_assignment.status_code, 404)
+        self.assertEqual(missing_course.status_code, 404)
+        self.assertFalse(Enrollment.objects.filter(course=course).exists())
+
+    def test_admin_can_remove_student_from_course(self):
+        course = self.create_course()
+        student = Student.objects.create(
+            name="Removable Student",
+            student_id="ST-3301",
+            department="CSE",
+            semester=3,
+        )
+        enrollment = Enrollment.objects.create(student=student, course=course)
+
+        response = self.client.delete(
+            f"/admin/courses/{course.id}/students/{student.student_id}/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "success": True,
+                "message": "Student removed from course successfully.",
+                "student_id": student.student_id,
+            },
+        )
+        self.assertFalse(Enrollment.objects.filter(id=enrollment.id).exists())
+
+    def test_course_student_management_is_admin_only_and_returns_missing_resources(self):
+        course = self.create_course()
+        student = Student.objects.create(
+            name="Protected Student",
+            student_id="ST-3401",
+            department="CSE",
+            semester=3,
+        )
+        Enrollment.objects.create(student=student, course=course)
+        teacher_user = User.objects.create_user(
+            username="course-roster-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        student_user = User.objects.create_user(
+            username="course-roster-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=student_user,
+            role="student",
+            status="approved",
+            student=student,
+        )
+        endpoints = (
+            ("get", f"/admin/courses/{course.id}/students/"),
+            ("post", f"/admin/courses/{course.id}/students/"),
+            (
+                "delete",
+                f"/admin/courses/{course.id}/students/{student.student_id}/",
+            ),
+        )
+
+        for user in (teacher_user, student_user):
+            client = Client()
+            client.force_login(user)
+            for method, path in endpoints:
+                with self.subTest(role=user.userprofile.role, method=method):
+                    if method == "get":
+                        response = client.get(path)
+                    elif method == "post":
+                        response = client.post(
+                            path,
+                            data=json.dumps({"student_ids": [student.student_id]}),
+                            content_type="application/json",
+                        )
+                    else:
+                        response = client.delete(path)
+                    self.assertEqual(response.status_code, 403)
+
+        missing_student = self.client.delete(
+            f"/admin/courses/{course.id}/students/ST-MISSING/"
+        )
+        missing_course = self.client.delete(
+            f"/admin/courses/999999/students/{student.student_id}/"
+        )
+        self.assertEqual(missing_student.status_code, 404)
+        self.assertEqual(missing_course.status_code, 404)
+        self.assertTrue(
+            Enrollment.objects.filter(course=course, student=student).exists()
+        )
+
+    def test_course_student_assignment_writes_require_csrf_token(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        self.assertTrue(
+            csrf_client.login(
+                username="course-admin",
+                password="test-password",
+            )
+        )
+        csrf_client.get("/admin/courses/")
+        csrf_token = csrf_client.cookies["csrftoken"].value
+        course = self.create_course()
+        student = Student.objects.create(
+            name="CSRF Student",
+            student_id="ST-3501",
+            department="CSE",
+            semester=3,
+        )
+        endpoint = f"/admin/courses/{course.id}/students/"
+        payload = json.dumps({"student_ids": [student.student_id]})
+
+        missing_token_response = csrf_client.post(
+            endpoint,
+            data=payload,
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        valid_token_response = csrf_client.post(
+            endpoint,
+            data=payload,
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        missing_delete_token = csrf_client.delete(
+            f"{endpoint}{student.student_id}/",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        valid_delete_token = csrf_client.delete(
+            f"{endpoint}{student.student_id}/",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+
+        self.assertEqual(missing_token_response.status_code, 403)
+        self.assertEqual(valid_token_response.status_code, 200)
+        self.assertEqual(missing_delete_token.status_code, 403)
+        self.assertEqual(valid_delete_token.status_code, 200)
+
     def test_course_writes_require_csrf_token(self):
         csrf_client = Client(enforce_csrf_checks=True)
         self.assertTrue(
@@ -2403,6 +2745,493 @@ class CourseApiTests(TestCase):
             HTTP_ORIGIN="http://localhost:5173",
         )
         self.assertEqual(valid_token_response.status_code, 201)
+
+
+class ClassScheduleApiTests(TestCase):
+    def setUp(self):
+        admin = User.objects.create_user(
+            username="schedule-admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=admin,
+            role="admin",
+            status="approved",
+        )
+        self.admin_user = admin
+
+        self.department = Department.objects.create(
+            name="Computer Science",
+            code="CSE",
+            status="active",
+        )
+        self.other_department = Department.objects.create(
+            name="Electrical Engineering",
+            code="EEE",
+            status="active",
+        )
+        self.teacher = self.create_teacher(
+            "schedule-teacher",
+            "Nadia Rahman",
+            "T-SCH-1",
+        )
+        self.other_teacher = self.create_teacher(
+            "schedule-teacher-2",
+            "Omar Ali",
+            "T-SCH-2",
+        )
+        self.course = self.create_course(
+            "CSE-SCH-1",
+            self.teacher,
+            self.department,
+        )
+        self.other_course = self.create_course(
+            "EEE-SCH-2",
+            self.other_teacher,
+            self.other_department,
+        )
+        self.schedule = ClassSchedule.objects.create(
+            course=self.course,
+            day="Monday",
+            start_time=time(9, 0),
+            end_time=time(10, 0),
+            room="R101",
+        )
+
+        self.student = Student.objects.create(
+            name="Schedule Student",
+            student_id="ST-SCH-1",
+            department="CSE",
+            semester=1,
+        )
+        self.student_user = User.objects.create_user(
+            username="schedule-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        self.client.login(
+            username="schedule-admin",
+            password="test-password",
+        )
+
+    def create_teacher(
+        self,
+        username,
+        full_name,
+        employee_id,
+        status="active",
+        user_is_active=True,
+        profile_status="approved",
+    ):
+        user = User.objects.create_user(
+            username=username,
+            password="test-password",
+            is_active=user_is_active,
+        )
+        UserProfile.objects.create(
+            user=user,
+            role="teacher",
+            status=profile_status,
+        )
+        return Teacher.objects.create(
+            user=user,
+            full_name=full_name,
+            email=f"{username}@example.com",
+            phone="555-0101",
+            gender="other",
+            employee_id=employee_id,
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+            status=status,
+        )
+
+    def create_course(self, course_code, teacher, department):
+        return Course.objects.create(
+            course_code=course_code,
+            title=f"{course_code} Course",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=teacher.full_name if teacher else "Unassigned",
+            instructor_email=teacher.email if teacher else "",
+            assigned_teacher=teacher,
+        )
+
+    def schedule_payload(self, course=None, **overrides):
+        payload = {
+            "course_id": (course or self.course).id,
+            "day": "Tuesday",
+            "start_time": "10:00",
+            "end_time": "11:00",
+            "room": "R202",
+        }
+        payload.update(overrides)
+        return payload
+
+    def create_schedule(self, payload=None):
+        response = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(payload or self.schedule_payload()),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()["schedule"]
+
+    def test_admin_can_list_filter_create_update_and_delete_schedules(self):
+        all_response = self.client.get("/admin/schedules/")
+        self.assertEqual(all_response.status_code, 200)
+        self.assertEqual(all_response.json()["total_schedules"], 1)
+        listed = all_response.json()["schedules"][0]
+        self.assertEqual(listed["course_id"], self.course.id)
+        self.assertEqual(listed["course_code"], self.course.course_code)
+        self.assertEqual(listed["teacher_name"], self.teacher.full_name)
+        self.assertEqual(listed["teacher_employee_id"], self.teacher.employee_id)
+
+        created = self.create_schedule(self.schedule_payload(self.other_course))
+        for filters in (
+            {"course": self.other_course.id},
+            {"teacher": self.other_teacher.id},
+            {"day": "Tuesday"},
+        ):
+            with self.subTest(filters=filters):
+                response = self.client.get("/admin/schedules/", filters)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["total_schedules"], 1)
+                self.assertEqual(response.json()["schedules"][0]["id"], created["id"])
+
+        combined = self.client.get(
+            "/admin/schedules/",
+            {
+                "course": self.other_course.id,
+                "teacher": self.other_teacher.id,
+                "day": "Tuesday",
+            },
+        )
+        self.assertEqual(combined.status_code, 200)
+        self.assertEqual(combined.json()["total_schedules"], 1)
+
+        update = self.client.put(
+            f"/admin/schedules/{created['id']}/update/",
+            data=json.dumps({"day": "Wednesday", "room": "R203"}),
+            content_type="application/json",
+        )
+        self.assertEqual(update.status_code, 200)
+        self.assertEqual(update.json()["schedule"]["day"], "Wednesday")
+        self.assertEqual(update.json()["schedule"]["room"], "R203")
+
+        deleted = self.client.delete(
+            f"/admin/schedules/{created['id']}/delete/",
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertFalse(
+            ClassSchedule.objects.filter(pk=created["id"]).exists()
+        )
+
+    def test_anonymous_teacher_and_student_cannot_use_admin_schedule_apis(self):
+        paths = (
+            ("get", "/admin/schedules/"),
+            ("post", "/admin/schedules/create/"),
+            ("put", f"/admin/schedules/{self.schedule.id}/update/"),
+            ("delete", f"/admin/schedules/{self.schedule.id}/delete/"),
+        )
+
+        for method, path in paths:
+            with self.subTest(role="anonymous", method=method, path=path):
+                client = Client()
+                if method == "get":
+                    response = client.get(path)
+                elif method == "post":
+                    response = client.post(
+                        path,
+                        data=json.dumps(self.schedule_payload()),
+                        content_type="application/json",
+                    )
+                elif method == "put":
+                    response = client.put(
+                        path,
+                        data=json.dumps(self.schedule_payload()),
+                        content_type="application/json",
+                    )
+                else:
+                    response = client.delete(path)
+                self.assertEqual(response.status_code, 401)
+
+        for role, user in (
+            ("teacher", self.teacher.user),
+            ("student", self.student_user),
+        ):
+            client = Client()
+            client.force_login(user)
+            for method, path in paths:
+                with self.subTest(role=role, method=method, path=path):
+                    if method == "get":
+                        response = client.get(path)
+                    elif method == "post":
+                        response = client.post(
+                            path,
+                            data=json.dumps(self.schedule_payload()),
+                            content_type="application/json",
+                        )
+                    elif method == "put":
+                        response = client.put(
+                            path,
+                            data=json.dumps(self.schedule_payload()),
+                            content_type="application/json",
+                        )
+                    else:
+                        response = client.delete(path)
+                    self.assertEqual(response.status_code, 403)
+
+    def test_superuser_can_access_admin_schedule_list(self):
+        superuser = User.objects.create_superuser(
+            username="schedule-root",
+            email="root@example.com",
+            password="test-password",
+        )
+        client = Client()
+        client.force_login(superuser)
+
+        response = client.get("/admin/schedules/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total_schedules"], 1)
+
+    def test_rejects_invalid_weekday_and_time_range(self):
+        invalid_day = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(day="Funday")),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid_day.status_code, 400)
+        self.assertEqual(invalid_day.json()["field"], "day")
+
+        invalid_time = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(
+                start_time="11:00",
+                end_time="10:00",
+            )),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid_time.status_code, 400)
+        self.assertEqual(invalid_time.json()["field"], "end_time")
+
+    def test_rejects_unassigned_and_inactive_teacher_courses(self):
+        unassigned_course = self.create_course(
+            "CSE-SCH-UNASSIGNED",
+            None,
+            self.department,
+        )
+        inactive_teacher = self.create_teacher(
+            "schedule-inactive-teacher",
+            "Inactive Teacher",
+            "T-SCH-INACTIVE",
+            status="inactive",
+        )
+        inactive_course = self.create_course(
+            "CSE-SCH-INACTIVE",
+            inactive_teacher,
+            self.department,
+        )
+
+        for course in (unassigned_course, inactive_course):
+            with self.subTest(course=course.course_code):
+                response = self.client.post(
+                    "/admin/schedules/create/",
+                    data=json.dumps(self.schedule_payload(course)),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["field"], "course_id")
+
+    def test_rejects_overlapping_teacher_schedule(self):
+        same_teacher_course = self.create_course(
+            "CSE-SCH-SAME-TEACHER",
+            self.teacher,
+            self.department,
+        )
+
+        response = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(
+                same_teacher_course,
+                day="Monday",
+                start_time="09:30",
+                end_time="10:30",
+                room="R102",
+            )),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["conflict"], "teacher")
+        self.assertEqual(
+            response.json()["conflicting_schedule_id"],
+            self.schedule.id,
+        )
+
+    def test_rejects_overlapping_room_schedule(self):
+        response = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(
+                self.other_course,
+                day="Monday",
+                start_time="09:30",
+                end_time="10:30",
+                room="r101",
+            )),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["conflict"], "room")
+
+    def test_rejects_overlapping_course_schedule(self):
+        response = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(
+                day="Monday",
+                start_time="09:30",
+                end_time="10:30",
+                room="R102",
+            )),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["conflict"], "course")
+
+    def test_adjacent_slots_are_allowed_and_update_excludes_current_schedule(self):
+        adjacent = self.client.post(
+            "/admin/schedules/create/",
+            data=json.dumps(self.schedule_payload(
+                day="Monday",
+                start_time="10:00",
+                end_time="11:00",
+                room="R101",
+            )),
+            content_type="application/json",
+        )
+        self.assertEqual(adjacent.status_code, 201, adjacent.content)
+
+        update = self.client.put(
+            f"/admin/schedules/{self.schedule.id}/update/",
+            data=json.dumps({
+                "course_id": self.course.id,
+                "day": "Monday",
+                "start_time": "09:00",
+                "end_time": "10:00",
+                "room": "R101",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(update.status_code, 200, update.content)
+
+    def test_teacher_and_student_routine_apis_remain_course_restricted(self):
+        other_schedule = ClassSchedule.objects.create(
+            course=self.other_course,
+            day="Tuesday",
+            start_time=time(10, 0),
+            end_time=time(11, 0),
+            room="R202",
+        )
+
+        teacher_client = Client()
+        teacher_client.force_login(self.teacher.user)
+        teacher_response = teacher_client.get("/teacher/schedule/")
+        self.assertEqual(teacher_response.status_code, 200)
+        self.assertEqual(
+            [row["id"] for row in teacher_response.json()["schedule"]],
+            [self.schedule.id],
+        )
+
+        Enrollment.objects.create(student=self.student, course=self.course)
+        student_client = Client()
+        student_client.force_login(self.student_user)
+        student_response = student_client.get(
+            f"/student/{self.student.student_id}/courses/"
+        )
+        self.assertEqual(student_response.status_code, 200)
+        student_courses = student_response.json()
+        self.assertEqual(
+            [row["course_code"] for row in student_courses],
+            [self.course.course_code],
+        )
+        self.assertEqual(
+            len(student_courses[0]["schedules"]),
+            1,
+        )
+        self.assertNotEqual(
+            student_courses[0]["schedules"][0]["room"],
+            other_schedule.room,
+        )
+
+    def test_schedule_write_apis_require_csrf_tokens(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        self.assertTrue(
+            csrf_client.login(
+                username="schedule-admin",
+                password="test-password",
+            )
+        )
+        csrf_client.get("/admin/schedules/")
+        csrf_token = csrf_client.cookies["csrftoken"].value
+        payload = json.dumps(self.schedule_payload(
+            self.other_course,
+            day="Tuesday",
+        ))
+
+        missing_create = csrf_client.post(
+            "/admin/schedules/create/",
+            data=payload,
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        missing_update = csrf_client.put(
+            f"/admin/schedules/{self.schedule.id}/update/",
+            data=json.dumps({"room": "R303"}),
+            content_type="application/json",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        missing_delete = csrf_client.delete(
+            f"/admin/schedules/{self.schedule.id}/delete/",
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(missing_create.status_code, 403)
+        self.assertEqual(missing_update.status_code, 403)
+        self.assertEqual(missing_delete.status_code, 403)
+
+        valid_create = csrf_client.post(
+            "/admin/schedules/create/",
+            data=payload,
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(valid_create.status_code, 201)
+        schedule_id = valid_create.json()["schedule"]["id"]
+
+        valid_update = csrf_client.put(
+            f"/admin/schedules/{schedule_id}/update/",
+            data=json.dumps({"room": "R204"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(valid_update.status_code, 200)
+
+        valid_delete = csrf_client.delete(
+            f"/admin/schedules/{schedule_id}/delete/",
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+        self.assertEqual(valid_delete.status_code, 200)
 
 
 class NoticeApiTests(TestCase):
@@ -2718,6 +3547,480 @@ class NoticeApiTests(TestCase):
         self.assertEqual(create_with_token.status_code, 201)
 
 
+class ResultWorkflowApiTests(TestCase):
+    def setUp(self):
+        self.department = Department.objects.create(
+            name="Computer Science",
+            code="CSE",
+            status="active",
+        )
+        self.other_department = Department.objects.create(
+            name="Mathematics",
+            code="MATH",
+            status="active",
+        )
+
+        self.admin_user = User.objects.create_user(
+            username="result-admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.admin_user,
+            role="admin",
+            status="approved",
+        )
+        self.admin_client = Client()
+        self.admin_client.force_login(self.admin_user)
+
+        self.teacher_user = User.objects.create_user(
+            username="result-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Result Teacher",
+            email="result-teacher@example.com",
+            phone="555-0201",
+            gender="other",
+            employee_id="T-RESULT-1",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+            status="active",
+        )
+        self.course = Course.objects.create(
+            course_code="CSE401",
+            title="Algorithms",
+            credits=3,
+            semester=4,
+            department=self.department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+            assigned_teacher=self.teacher,
+        )
+        self.teacher_client = Client()
+        self.teacher_client.force_login(self.teacher_user)
+
+        self.student_user = User.objects.create_user(
+            username="result-student",
+            password="test-password",
+        )
+        self.student = Student.objects.create(
+            name="Result Student",
+            student_id="RS-101",
+            department="CSE",
+            semester=4,
+        )
+        UserProfile.objects.create(
+            user=self.student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        self.student_client = Client()
+        self.student_client.force_login(self.student_user)
+        Enrollment.objects.create(student=self.student, course=self.course)
+
+        self.other_student = Student.objects.create(
+            name="Other Result Student",
+            student_id="RS-102",
+            department="MATH",
+            semester=4,
+        )
+        self.payload = {
+            "course": self.course.id,
+            "student_id": self.student.student_id,
+            "exam_type": "Midterm",
+            "marks_obtained": "40",
+            "total_marks": "50",
+            "exam_date": "2026-12-01",
+        }
+
+    def create_result(
+        self,
+        *,
+        student=None,
+        course=None,
+        teacher=None,
+        exam_type="Midterm",
+        exam_date=date(2026, 12, 1),
+        status="draft",
+    ):
+        return Result.objects.create(
+            student=student or self.student,
+            course=course or self.course,
+            exam_type=exam_type,
+            marks_obtained="40.00",
+            total_marks="50.00",
+            exam_date=exam_date,
+            created_by=teacher or self.teacher,
+            status=status,
+        )
+
+    def test_new_result_defaults_to_draft_and_teacher_can_submit(self):
+        response = self.teacher_client.post(
+            "/teacher/results/create/",
+            data=json.dumps(self.payload),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        result_id = response.json()["result"]["id"]
+        result = Result.objects.get(id=result_id)
+        self.assertEqual(result.status, "draft")
+        self.assertEqual(response.json()["result"]["status"], "draft")
+
+        submitted = self.teacher_client.post(
+            f"/teacher/results/{result_id}/submit/"
+        )
+        self.assertEqual(submitted.status_code, 200)
+        result.refresh_from_db()
+        self.assertEqual(result.status, "submitted")
+        self.assertFalse(submitted.json()["result"]["editable"])
+        listed = self.teacher_client.get("/teacher/results/")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["results"][0]["status"], "submitted")
+        self.assertFalse(listed.json()["results"][0]["editable"])
+
+        repeated_submission = self.teacher_client.post(
+            f"/teacher/results/{result_id}/submit/"
+        )
+        self.assertEqual(repeated_submission.status_code, 409)
+
+    def test_teacher_cannot_edit_or_delete_submitted_or_published_results(self):
+        for status in ("submitted", "published"):
+            result = self.create_result(
+                status=status,
+                exam_date=date(2026, 12, 1 if status == "submitted" else 2),
+            )
+            with self.subTest(status=status):
+                update = self.teacher_client.put(
+                    f"/teacher/results/{result.id}/update/",
+                    data=json.dumps({
+                        "marks_obtained": "45",
+                        "total_marks": "50",
+                    }),
+                    content_type="application/json",
+                )
+                delete = self.teacher_client.delete(
+                    f"/teacher/results/{result.id}/delete/"
+                )
+                self.assertEqual(update.status_code, 409)
+                self.assertEqual(delete.status_code, 409)
+                self.assertTrue(Result.objects.filter(id=result.id).exists())
+
+    def test_teacher_cannot_access_another_teachers_course_results(self):
+        other_teacher_user = User.objects.create_user(
+            username="result-teacher-2",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=other_teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        other_teacher = Teacher.objects.create(
+            user=other_teacher_user,
+            full_name="Other Result Teacher",
+            email="other-result-teacher@example.com",
+            phone="555-0202",
+            gender="other",
+            employee_id="T-RESULT-2",
+            department="MATH",
+            designation="Lecturer",
+            qualification="MSc",
+            status="active",
+        )
+        other_course = Course.objects.create(
+            course_code="MATH401",
+            title="Numerical Methods",
+            credits=3,
+            semester=4,
+            department=self.other_department,
+            instructor_name=other_teacher.full_name,
+            instructor_email=other_teacher.email,
+            assigned_teacher=other_teacher,
+        )
+        Enrollment.objects.create(student=self.other_student, course=other_course)
+        other_result = self.create_result(
+            student=self.other_student,
+            course=other_course,
+            teacher=other_teacher,
+        )
+
+        list_response = self.teacher_client.get(
+            f"/teacher/results/?course={other_course.id}"
+        )
+        create_response = self.teacher_client.post(
+            "/teacher/results/create/",
+            data=json.dumps({
+                **self.payload,
+                "course": other_course.id,
+                "student_id": self.other_student.student_id,
+            }),
+            content_type="application/json",
+        )
+        update_response = self.teacher_client.put(
+            f"/teacher/results/{other_result.id}/update/",
+            data=json.dumps({
+                "marks_obtained": "45",
+                "total_marks": "50",
+            }),
+            content_type="application/json",
+        )
+        delete_response = self.teacher_client.delete(
+            f"/teacher/results/{other_result.id}/delete/"
+        )
+        self.assertEqual(list_response.status_code, 403)
+        self.assertEqual(create_response.status_code, 403)
+        self.assertEqual(update_response.status_code, 403)
+        self.assertEqual(delete_response.status_code, 403)
+
+    def test_admin_lists_and_filters_results_and_publishes_submitted_result(self):
+        submitted = self.create_result(status="submitted")
+        other_course = Course.objects.create(
+            course_code="MATH402",
+            title="Statistics",
+            credits=3,
+            semester=4,
+            department=self.other_department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+        )
+        self.create_result(
+            student=self.other_student,
+            course=other_course,
+            exam_type="Final",
+            exam_date=date(2026, 12, 2),
+            status="published",
+        )
+        all_results = self.admin_client.get("/admin/results/")
+        self.assertEqual(all_results.status_code, 200)
+        self.assertEqual(all_results.json()["total_results"], 2)
+
+        own_course_result = self.admin_client.get(
+            "/admin/results/?course={}&student={}&teacher={}&exam_type=Midterm&status=submitted&date=2026-12-01".format(
+                self.course.id,
+                self.student.id,
+                self.teacher.id,
+            )
+        )
+        self.assertEqual(own_course_result.status_code, 200)
+        listing = own_course_result.json()
+        self.assertEqual(listing["total_results"], 1)
+        serialized = listing["results"][0]
+        self.assertEqual(serialized["id"], submitted.id)
+        self.assertEqual(serialized["department"], self.department.name)
+        self.assertEqual(serialized["teacher_name"], self.teacher.full_name)
+        self.assertEqual(serialized["employee_id"], self.teacher.employee_id)
+
+        published = self.admin_client.post(
+            f"/admin/results/{submitted.id}/publish/"
+        )
+        self.assertEqual(published.status_code, 200)
+        submitted.refresh_from_db()
+        self.assertEqual(submitted.status, "published")
+        reject_published = self.admin_client.post(
+            f"/admin/results/{submitted.id}/reject/"
+        )
+        self.assertEqual(reject_published.status_code, 409)
+        submitted.refresh_from_db()
+        self.assertEqual(submitted.status, "published")
+
+    def test_admin_result_filters_reject_invalid_values(self):
+        for query in (
+            "?course=invalid",
+            "?student=0",
+            "?teacher=-1",
+            "?status=approved",
+            "?date=2026-1-01",
+        ):
+            with self.subTest(query=query):
+                response = self.admin_client.get(f"/admin/results/{query}")
+                self.assertEqual(response.status_code, 400)
+
+    def test_admin_cannot_publish_draft_and_can_return_submission_to_draft(self):
+        draft = self.create_result(status="draft")
+        publish_draft = self.admin_client.post(
+            f"/admin/results/{draft.id}/publish/"
+        )
+        self.assertEqual(publish_draft.status_code, 409)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, "draft")
+
+        submitted = self.create_result(
+            status="submitted",
+            exam_date=date(2026, 12, 2),
+        )
+        reject = self.admin_client.post(
+            f"/admin/results/{submitted.id}/reject/"
+        )
+        self.assertEqual(reject.status_code, 200)
+        submitted.refresh_from_db()
+        self.assertEqual(submitted.status, "draft")
+
+    def test_only_admin_or_superuser_can_publish_or_reject_results(self):
+        submitted = self.create_result(status="submitted")
+        result_urls = (
+            f"/admin/results/{submitted.id}/publish/",
+            f"/admin/results/{submitted.id}/reject/",
+        )
+        clients = (
+            (Client(), 401),
+            (self.teacher_client, 403),
+            (self.student_client, 403),
+        )
+        for client, expected_status in clients:
+            listing = client.get("/admin/results/")
+            self.assertEqual(listing.status_code, expected_status)
+            for url in result_urls:
+                with self.subTest(url=url, expected_status=expected_status):
+                    response = client.post(url)
+                    self.assertEqual(response.status_code, expected_status)
+
+        superuser = User.objects.create_superuser(
+            username="result-superuser",
+            password="test-password",
+            email="result-superuser@example.com",
+        )
+        superuser_client = Client()
+        superuser_client.force_login(superuser)
+        response = superuser_client.get("/admin/results/")
+        self.assertEqual(response.status_code, 200)
+
+    def test_student_sees_only_own_published_results(self):
+        published = self.create_result(status="published")
+        self.create_result(
+            status="draft",
+            exam_date=date(2026, 12, 2),
+        )
+        self.create_result(
+            status="submitted",
+            exam_date=date(2026, 12, 3),
+        )
+        self.create_result(
+            student=self.other_student,
+            status="published",
+            exam_date=date(2026, 12, 4),
+        )
+
+        response = self.student_client.get("/student/results/")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_results"], 1)
+        self.assertEqual(body["summary"]["total"], 1)
+        self.assertEqual([result["id"] for result in body["results"]], [published.id])
+
+    def test_marks_validation_and_duplicate_result_conflict(self):
+        invalid_payloads = (
+            {**self.payload, "marks_obtained": "-1"},
+            {**self.payload, "total_marks": "0"},
+            {**self.payload, "marks_obtained": "51"},
+            {**self.payload, "marks_obtained": "100000", "total_marks": "100000"},
+            {**self.payload, "marks_obtained": "1.234"},
+            {key: value for key, value in self.payload.items() if key != "marks_obtained"},
+            {key: value for key, value in self.payload.items() if key != "total_marks"},
+            {**self.payload, "marks_obtained": "NaN"},
+        )
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                response = self.teacher_client.post(
+                    "/teacher/results/create/",
+                    data=json.dumps(payload),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(Result.objects.exists())
+
+        first = self.teacher_client.post(
+            "/teacher/results/create/",
+            data=json.dumps(self.payload),
+            content_type="application/json",
+        )
+        duplicate = self.teacher_client.post(
+            "/teacher/results/create/",
+            data=json.dumps(self.payload),
+            content_type="application/json",
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(Result.objects.count(), 1)
+
+
+class ResultStatusMigrationTests(TransactionTestCase):
+    migrate_from = ("accounts", "0014_student_academic_year_student_date_of_birth")
+    migrate_to = ("accounts", "0015_result_status")
+
+    def setUp(self):
+        super().setUp()
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_from])
+        old_apps = executor.loader.project_state([self.migrate_from]).apps
+        User = old_apps.get_model("auth", "User")
+        Department = old_apps.get_model("accounts", "Department")
+        Teacher = old_apps.get_model("accounts", "Teacher")
+        Student = old_apps.get_model("accounts", "Student")
+        Course = old_apps.get_model("accounts", "Course")
+        Result = old_apps.get_model("accounts", "Result")
+
+        user = User.objects.create(username="migration-teacher")
+        department = Department.objects.create(name="Migration", code="MIG")
+        teacher = Teacher.objects.create(
+            user_id=user.id,
+            full_name="Migration Teacher",
+            email="migration-teacher@example.com",
+            phone="555-0301",
+            gender="other",
+            department="MIG",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        student = Student.objects.create(
+            name="Migration Student",
+            student_id="MIG-101",
+            department="MIG",
+        )
+        course = Course.objects.create(
+            course_code="MIG101",
+            title="Migration Course",
+            credits=3,
+            semester=1,
+            department_id=department.id,
+            instructor_name=teacher.full_name,
+            instructor_email=teacher.email,
+        )
+        legacy_result = Result.objects.create(
+            student_id=student.id,
+            course_id=course.id,
+            exam_type="Midterm",
+            marks_obtained="40.00",
+            total_marks="50.00",
+            exam_date=date(2026, 12, 1),
+            created_by_id=teacher.id,
+        )
+        self.legacy_result_id = legacy_result.id
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([self.migrate_to])
+        new_apps = executor.loader.project_state([self.migrate_to]).apps
+        self.ResultAfterMigration = new_apps.get_model("accounts", "Result")
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_existing_results_are_preserved_as_published(self):
+        result = self.ResultAfterMigration.objects.get(id=self.legacy_result_id)
+        self.assertEqual(result.status, "published")
+        self.assertEqual(str(result.marks_obtained), "40.00")
+        self.assertEqual(str(result.total_marks), "50.00")
+
+
 class TeacherPanelApiTests(TestCase):
     def setUp(self):
         self.department = Department.objects.create(
@@ -2801,6 +4104,14 @@ class TeacherPanelApiTests(TestCase):
         self.assertEqual(updated.status_code, 200)
         record.refresh_from_db()
         self.assertEqual(record.status, "late")
+        self.assertEqual(
+            Attendance.objects.filter(
+                student=self.student,
+                course=self.course,
+                date="2026-12-20",
+            ).count(),
+            1,
+        )
 
         payload["records"][0]["status"] = "invalid"
         invalid = self.client.post(
@@ -2809,6 +4120,72 @@ class TeacherPanelApiTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(invalid.status_code, 400)
+        record.refresh_from_db()
+        self.assertEqual(record.status, "late")
+
+    def test_teacher_cannot_mark_attendance_for_another_teachers_course(self):
+        other_teacher_user = User.objects.create_user(
+            username="teacher2",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=other_teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        other_teacher = Teacher.objects.create(
+            user=other_teacher_user,
+            full_name="Other Teacher",
+            email="other-teacher@example.com",
+            phone="555-0101",
+            gender="other",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.other_course.assigned_teacher = other_teacher
+        self.other_course.save(update_fields=["assigned_teacher"])
+
+        response = self.client.post(
+            "/teacher/attendance/mark/",
+            data=json.dumps({
+                "course": self.other_course.id,
+                "date": "2026-12-20",
+                "records": [{
+                    "student_id": self.student.student_id,
+                    "status": "present",
+                }],
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Attendance.objects.filter(course=self.other_course).exists())
+
+    def test_invalid_bulk_attendance_does_not_partially_save(self):
+        unenrolled_student = Student.objects.create(
+            name="Unenrolled Student",
+            student_id="S-202",
+            department="CSE",
+            semester=1,
+        )
+        response = self.client.post(
+            "/teacher/attendance/mark/",
+            data=json.dumps({
+                "course": self.course.id,
+                "date": "2026-12-21",
+                "records": [
+                    {"student_id": self.student.student_id, "status": "present"},
+                    {"student_id": unenrolled_student.student_id, "status": "late"},
+                ],
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            Attendance.objects.filter(course=self.course, date="2026-12-21").exists()
+        )
 
     def test_result_create_update_delete_and_summary(self):
         payload = {
@@ -2961,6 +4338,342 @@ class DashboardApiTests(TestCase):
         )
 
 
+class AdminAttendanceApiTests(TestCase):
+    admin_paths = (
+        "/admin/attendance/",
+        "/admin/attendance/summary/",
+        "/admin/reports/attendance-status/",
+    )
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="attendance-admin",
+            password="test-password",
+        )
+        UserProfile.objects.create(user=self.admin, role="admin")
+        self.client.login(username="attendance-admin", password="test-password")
+
+        self.department = Department.objects.create(
+            name="Attendance Computing",
+            code="ATC",
+        )
+        self.other_department = Department.objects.create(
+            name="Attendance Engineering",
+            code="ATE",
+        )
+        self.teacher = self.create_teacher(
+            "attendance-teacher",
+            "Amina Teacher",
+            "EMP-AT-1",
+            self.department.name,
+        )
+        self.other_teacher = self.create_teacher(
+            "attendance-teacher-two",
+            "Rafi Teacher",
+            "EMP-AT-2",
+            self.other_department.name,
+        )
+        self.student = Student.objects.create(
+            name="Nila Student",
+            student_id="AT-ST-1",
+            department=self.department.name,
+            semester=2,
+        )
+        self.other_student = Student.objects.create(
+            name="Rayan Student",
+            student_id="AT-ST-2",
+            department=self.other_department.name,
+            semester=3,
+        )
+        self.course = self.create_course(
+            "ATC101",
+            "Attendance Basics",
+            self.department,
+            self.teacher,
+        )
+        self.other_course = self.create_course(
+            "ATE201",
+            "Attendance Engineering",
+            self.other_department,
+            self.other_teacher,
+        )
+        self.present_record = Attendance.objects.create(
+            student=self.student,
+            course=self.course,
+            date=date(2026, 12, 1),
+            status="present",
+            marked_by=self.teacher,
+        )
+        self.absent_record = Attendance.objects.create(
+            student=self.other_student,
+            course=self.course,
+            date=date(2026, 12, 2),
+            status="absent",
+            marked_by=self.teacher,
+        )
+        self.late_record = Attendance.objects.create(
+            student=self.student,
+            course=self.other_course,
+            date=date(2026, 12, 1),
+            status="late",
+            marked_by=self.other_teacher,
+        )
+
+    def create_teacher(self, username, full_name, employee_id, department):
+        user = User.objects.create_user(
+            username=username,
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=user,
+            role="teacher",
+            status="approved",
+        )
+        return Teacher.objects.create(
+            user=user,
+            full_name=full_name,
+            email=f"{username}@example.com",
+            phone="555-0101",
+            gender="other",
+            employee_id=employee_id,
+            department=department,
+            designation="Lecturer",
+            qualification="MSc",
+        )
+
+    def create_course(self, code, title, department, teacher):
+        return Course.objects.create(
+            course_code=code,
+            title=title,
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=teacher.full_name,
+            instructor_email=teacher.email,
+            assigned_teacher=teacher,
+        )
+
+    def test_admin_and_superuser_can_access_read_only_attendance_endpoints(self):
+        for path in self.admin_paths:
+            with self.subTest(role="admin", path=path):
+                self.assertEqual(self.client.get(path).status_code, 200)
+
+        superuser = User.objects.create_superuser(
+            username="attendance-superuser",
+            email="attendance-superuser@example.com",
+            password="test-password",
+        )
+        superuser_client = Client()
+        superuser_client.force_login(superuser)
+        for path in self.admin_paths:
+            with self.subTest(role="superuser", path=path):
+                self.assertEqual(superuser_client.get(path).status_code, 200)
+
+    def test_anonymous_teacher_and_student_cannot_access_admin_attendance(self):
+        self.client.logout()
+        for path in self.admin_paths:
+            with self.subTest(role="anonymous", path=path):
+                self.assertEqual(self.client.get(path).status_code, 401)
+
+        teacher_client = Client()
+        teacher_client.login(
+            username="attendance-teacher",
+            password="test-password",
+        )
+        student_user = User.objects.create_user(
+            username="attendance-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        student_client = Client()
+        student_client.login(
+            username="attendance-student",
+            password="test-password",
+        )
+        for role, client in (
+            ("teacher", teacher_client),
+            ("student", student_client),
+        ):
+            for path in self.admin_paths:
+                with self.subTest(role=role, path=path):
+                    self.assertEqual(client.get(path).status_code, 403)
+
+    def test_admin_can_view_records_across_courses_and_marking_teachers(self):
+        response = self.client.get("/admin/attendance/")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_records"], 3)
+        records = {record["id"]: record for record in body["attendance"]}
+        self.assertEqual(set(records), {
+            self.present_record.id,
+            self.absent_record.id,
+            self.late_record.id,
+        })
+        self.assertEqual(
+            {
+                records[self.present_record.id]["department"],
+                records[self.late_record.id]["department"],
+            },
+            {self.department.name, self.other_department.name},
+        )
+        self.assertEqual(records[self.present_record.id], {
+            "id": self.present_record.id,
+            "student_pk": self.student.pk,
+            "student_name": self.student.name,
+            "student_id": self.student.student_id,
+            "course_id": self.course.pk,
+            "course_title": self.course.title,
+            "course_code": self.course.course_code,
+            "department": self.department.name,
+            "date": "2026-12-01",
+            "status": "present",
+            "teacher_id": self.teacher.pk,
+            "teacher_name": self.teacher.full_name,
+            "teacher_employee_id": self.teacher.employee_id,
+        })
+        self.assertEqual(
+            records[self.late_record.id]["teacher_employee_id"],
+            self.other_teacher.employee_id,
+        )
+
+    def test_admin_attendance_filters_work_individually_and_together(self):
+        test_cases = (
+            ({"course": self.course.pk}, {self.present_record.id, self.absent_record.id}),
+            ({"student": self.student.pk}, {self.present_record.id, self.late_record.id}),
+            ({"teacher": self.other_teacher.pk}, {self.late_record.id}),
+            ({"date": "2026-12-02"}, {self.absent_record.id}),
+            ({"status": "late"}, {self.late_record.id}),
+            (
+                {
+                    "course": self.course.pk,
+                    "student": self.student.pk,
+                    "teacher": self.teacher.pk,
+                    "date": "2026-12-01",
+                    "status": "present",
+                },
+                {self.present_record.id},
+            ),
+        )
+        for filters, expected_ids in test_cases:
+            with self.subTest(filters=filters):
+                response = self.client.get("/admin/attendance/", filters)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    {record["id"] for record in response.json()["attendance"]},
+                    expected_ids,
+                )
+
+    def test_admin_attendance_filters_validate_values_and_resources(self):
+        test_cases = (
+            ({"course": "invalid"}, 400),
+            ({"student": "0"}, 400),
+            ({"teacher": "999999"}, 404),
+            ({"course": "999999"}, 404),
+            ({"date": "2026-2-1"}, 400),
+            ({"status": "on_time"}, 400),
+        )
+        for filters, expected_status in test_cases:
+            with self.subTest(filters=filters):
+                response = self.client.get("/admin/attendance/", filters)
+                self.assertEqual(response.status_code, expected_status)
+                self.assertIn("error", response.json())
+
+    def test_admin_attendance_summary_has_overall_course_and_student_counts(self):
+        response = self.client.get("/admin/attendance/summary/")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_records"], 3)
+        self.assertEqual(body["present"], 1)
+        self.assertEqual(body["absent"], 1)
+        self.assertEqual(body["late"], 1)
+        self.assertEqual(body["attendance_percentage"], 33.33)
+        course_summaries = {
+            summary["course_id"]: summary
+            for summary in body["course_wise_summary"]
+        }
+        self.assertEqual(course_summaries[self.course.pk], {
+            "course_id": self.course.pk,
+            "course_title": self.course.title,
+            "course_code": self.course.course_code,
+            "total_records": 2,
+            "present": 1,
+            "absent": 1,
+            "late": 0,
+            "attendance_percentage": 50.0,
+        })
+        self.assertEqual(
+            course_summaries[self.other_course.pk]["attendance_percentage"],
+            0,
+        )
+        student_summaries = {
+            summary["student_id"]: summary
+            for summary in body["student_wise_summary"]
+        }
+        self.assertEqual(student_summaries[self.student.student_id], {
+            "student_pk": self.student.pk,
+            "student_name": self.student.name,
+            "student_id": self.student.student_id,
+            "total_records": 2,
+            "present": 1,
+            "absent": 0,
+            "late": 1,
+            "attendance_percentage": 50.0,
+        })
+        self.assertEqual(
+            student_summaries[self.other_student.student_id]["attendance_percentage"],
+            0,
+        )
+
+    def test_admin_attendance_summary_returns_zero_percentages_without_records(self):
+        Attendance.objects.all().delete()
+
+        response = self.client.get("/admin/attendance/summary/")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_records"], 0)
+        self.assertEqual(body["present"], 0)
+        self.assertEqual(body["absent"], 0)
+        self.assertEqual(body["late"], 0)
+        self.assertEqual(body["attendance_percentage"], 0)
+        self.assertEqual(
+            {summary["course_id"] for summary in body["course_wise_summary"]},
+            {self.course.pk, self.other_course.pk},
+        )
+        self.assertTrue(all(
+            summary["total_records"] == 0
+            and summary["present"] == 0
+            and summary["absent"] == 0
+            and summary["late"] == 0
+            and summary["attendance_percentage"] == 0
+            for summary in body["course_wise_summary"]
+        ))
+        self.assertEqual(
+            {summary["student_pk"] for summary in body["student_wise_summary"]},
+            {self.student.pk, self.other_student.pk},
+        )
+        self.assertTrue(all(
+            summary["total_records"] == 0
+            and summary["present"] == 0
+            and summary["absent"] == 0
+            and summary["late"] == 0
+            and summary["attendance_percentage"] == 0
+            for summary in body["student_wise_summary"]
+        ))
+
+    def test_admin_attendance_endpoints_are_read_only(self):
+        for path in self.admin_paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.post(path).status_code, 405)
+
+
 class ReportApiTests(TestCase):
     report_paths = (
         "/admin/reports/overview/",
@@ -3100,7 +4813,7 @@ class ReportApiTests(TestCase):
             }],
         )
 
-    def test_attendance_and_performance_are_explicitly_unavailable(self):
+    def test_attendance_summary_is_available_and_performance_is_unavailable(self):
         performance = self.client.get(
             "/admin/reports/performance-trend/"
         ).json()["performance_trend"]
@@ -3111,9 +4824,10 @@ class ReportApiTests(TestCase):
         self.assertFalse(performance["available"])
         self.assertIn("not available", performance["message"].lower())
         self.assertIsNone(performance["data"])
-        self.assertFalse(attendance["available"])
-        self.assertIn("not available", attendance["message"].lower())
-        self.assertIsNone(attendance["data"])
+        self.assertTrue(attendance["available"])
+        self.assertIn("loaded", attendance["message"].lower())
+        self.assertEqual(attendance["data"]["total_records"], 0)
+        self.assertEqual(attendance["data"]["attendance_percentage"], 0)
 
     def test_report_endpoints_only_allow_get(self):
         for path in self.report_paths:

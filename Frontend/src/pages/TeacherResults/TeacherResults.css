@@ -1,0 +1,151 @@
+.teacher-results-page {
+  min-width: 0;
+}
+
+.teacher-result-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.teacher-result-entry,
+.teacher-result-list {
+  gap: 16px;
+}
+
+.teacher-result-entry h2,
+.teacher-result-list h2 {
+  margin: 0;
+  color: #152746;
+  font-size: 19px;
+}
+
+.teacher-result-section-heading p {
+  margin: 5px 0 0;
+  color: #7183a2;
+  font-size: 13px;
+}
+
+.teacher-result-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.teacher-result-controls label,
+.teacher-result-filters label {
+  display: grid;
+  gap: 6px;
+  color: #7183a2;
+  font-size: 13px;
+}
+
+.teacher-result-controls input,
+.teacher-result-controls select,
+.teacher-result-filters input,
+.teacher-result-filters select,
+.teacher-result-roster input {
+  width: 100%;
+  min-width: 110px;
+  border: 1px solid #dfe5ef;
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: white;
+  color: #152746;
+}
+
+.teacher-result-filters {
+  align-items: end;
+}
+
+.teacher-result-search {
+  flex: 1 1 220px;
+}
+
+.teacher-result-roster-wrap {
+  max-height: 520px;
+}
+
+.teacher-result-roster td:first-child {
+  min-width: 180px;
+}
+
+.teacher-result-roster td small,
+.teacher-table td small {
+  display: block;
+  margin-top: 3px;
+  color: #7183a2;
+}
+
+.teacher-result-row-actions {
+  display: flex;
+  min-width: 220px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.teacher-result-status {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.teacher-result-status.status-draft {
+  background: #fff4d6;
+  color: #8a5a00;
+}
+
+.teacher-result-status.status-submitted {
+  background: #eaf1ff;
+  color: #31578a;
+}
+
+.teacher-result-status.status-published {
+  background: #e7f6ef;
+  color: #087a55;
+}
+
+.teacher-result-readonly {
+  color: #7183a2;
+  font-size: 13px;
+}
+
+.teacher-result-field-error {
+  display: block;
+  margin-top: 6px;
+  color: #b4233b;
+}
+
+.teacher-result-success {
+  border: 1px solid #b7e4c7;
+  border-radius: 12px;
+  padding: 14px 18px;
+  background: #effaf3;
+  color: #087a55;
+}
+
+.teacher-result-entry button:disabled,
+.teacher-result-list button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 900px) {
+  .teacher-result-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .teacher-result-summary,
+  .teacher-result-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .teacher-result-row-actions {
+    min-width: 170px;
+  }
+}
