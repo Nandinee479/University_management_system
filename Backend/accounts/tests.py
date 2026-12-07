@@ -97,12 +97,25 @@ class StudentApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 201)
 
+        student = Student.objects.get(student_id="S-100")
+        department = Department.objects.create(name="Computer Science", code="CSE")
+        course = Course.objects.create(
+            course_code="CSE100",
+            title="Algorithms",
+            credits=3,
+            semester=3,
+            department=department,
+            instructor_name="Course Teacher",
+        )
+        Enrollment.objects.create(student=student, course=course)
+
         response = self.client.get("/student/", {"search": "S-100"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["student_id"], "S-100")
         self.assertEqual(response.json()[0]["email"], "nadia@example.com")
         self.assertEqual(response.json()[0]["phone"], "555-0123")
         self.assertEqual(response.json()[0]["gender"], "female")
+        self.assertEqual(response.json()[0]["courses"], ["Algorithms"])
 
     def test_create_student_allows_omitted_optional_fields(self):
         response = self.client.post(
@@ -967,10 +980,13 @@ class StudentPanelApiTests(TestCase):
         self.assertEqual(courses_response.status_code, 403)
 
         students_response = self.client.get("/student/")
-        self.assertEqual(students_response.status_code, 200)
+        self.assertEqual(students_response.status_code, 403)
+
+        own_profile_response = self.client.get("/student/me/")
+        self.assertEqual(own_profile_response.status_code, 200)
         self.assertEqual(
-            [student["student_id"] for student in students_response.json()],
-            [self.student.student_id],
+            own_profile_response.json()["student"]["student_id"],
+            self.student.student_id,
         )
 
         attendance_response = self.client.get("/student/attendance/")
@@ -1430,11 +1446,78 @@ class TeacherApiTests(TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_delete_teacher_succeeds_and_requires_admin(self):
+        department = Department.objects.create(name="Computer Science", code="CSE")
+        student = Student.objects.create(
+            name="Course Student",
+            student_id="S-DELETE-TEACHER",
+            department="CSE",
+        )
+        course = Course.objects.create(
+            course_code="CSE-DELETE",
+            title="Preserved Course",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=self.teacher.full_name,
+            instructor_email=self.teacher.email,
+            assigned_teacher=self.teacher,
+        )
+        schedule = ClassSchedule.objects.create(
+            course=course,
+            day="Monday",
+            start_time=time(10, 0),
+            end_time=time(11, 0),
+            room="A-101",
+        )
+        attendance = Attendance.objects.create(
+            student=student,
+            course=course,
+            date=date(2026, 12, 1),
+            status="present",
+            marked_by=self.teacher,
+        )
+        result = Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Midterm",
+            marks_obtained=Decimal("18.00"),
+            total_marks=Decimal("20.00"),
+            exam_date=date(2026, 12, 2),
+            created_by=self.teacher,
+        )
+        notice = Notice.objects.create(
+            title="Preserved Notice",
+            message="Created by the teacher",
+            created_by=self.teacher_user,
+        )
+
         response = self.client.delete("/admin/teachers/teacher/delete/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.json()["success"])
-        self.assertFalse(User.objects.filter(username="teacher").exists())
+        self.assertEqual(response.json(), {
+            "success": True,
+            "message": "Teacher deactivated successfully",
+            "username": "teacher",
+        })
+        self.teacher.refresh_from_db()
+        self.assertEqual(self.teacher.status, "inactive")
+        self.assertTrue(User.objects.filter(pk=self.teacher_user.pk).exists())
+        self.assertTrue(UserProfile.objects.filter(user=self.teacher_user).exists())
+        self.assertTrue(Attendance.objects.filter(pk=attendance.pk, marked_by=self.teacher).exists())
+        self.assertTrue(Result.objects.filter(pk=result.pk, created_by=self.teacher).exists())
+        course.refresh_from_db()
+        self.assertEqual(course.assigned_teacher_id, self.teacher.pk)
+        self.assertTrue(ClassSchedule.objects.filter(pk=schedule.pk, course=course).exists())
+        self.assertTrue(Notice.objects.filter(pk=notice.pk, created_by=self.teacher_user).exists())
+
+        repeated_response = self.client.delete("/admin/teachers/teacher/delete/")
+        self.assertEqual(repeated_response.status_code, 200)
+        self.assertEqual(repeated_response.json(), response.json())
+
+        self.client.logout()
+        self.client.login(username="teacher", password="test-password")
+        teacher_api_response = self.client.get("/teacher/courses/")
+        self.assertEqual(teacher_api_response.status_code, 403)
 
         self.client.logout()
         response = self.client.delete("/admin/teachers/teacher/delete/")
@@ -5207,10 +5290,85 @@ class ReportApiTests(TestCase):
                 "total_courses": 1,
             },
         )
-        self.assertIsNone(body["reports"]["performance_trend"])
-        self.assertIsNone(body["reports"]["attendance_status"])
-        self.assertIsNone(body["reports"]["average_score"])
-        self.assertIsNone(body["reports"]["pass_rate"])
+        reports = body["reports"]
+        self.assertTrue(reports["performance_trend"]["available"])
+        self.assertEqual(reports["performance_trend"]["data"]["total_published_results"], 0)
+        self.assertTrue(reports["attendance_status"]["available"])
+        self.assertEqual(reports["attendance_status"]["data"]["total_records"], 0)
+        self.assertEqual(reports["average_score"], 0)
+        self.assertEqual(reports["pass_rate"], 0)
+        self.assertIn("loaded successfully", reports["message"])
+
+    def test_overview_returns_published_result_and_attendance_analytics(self):
+        teacher = Teacher.objects.get(user=self.teacher_user)
+        student = Student.objects.get(student_id="RPT-001")
+        course = Course.objects.get(course_code="RPT101")
+        Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Midterm",
+            marks_obtained=Decimal("45.00"),
+            total_marks=Decimal("50.00"),
+            exam_date=date(2026, 1, 1),
+            status="published",
+            created_by=teacher,
+        )
+        Result.objects.create(
+            student=student,
+            course=course,
+            exam_type="Final",
+            marks_obtained=Decimal("15.00"),
+            total_marks=Decimal("50.00"),
+            exam_date=date(2026, 1, 2),
+            status="published",
+            created_by=teacher,
+        )
+        Attendance.objects.create(
+            student=student,
+            course=course,
+            date=date(2026, 1, 1),
+            status="present",
+            marked_by=teacher,
+        )
+        Attendance.objects.create(
+            student=student,
+            course=course,
+            date=date(2026, 1, 2),
+            status="absent",
+            marked_by=teacher,
+        )
+
+        response = self.client.get("/admin/reports/overview/")
+
+        self.assertEqual(response.status_code, 200)
+        reports = response.json()["reports"]
+        self.assertEqual(reports["average_score"], 60)
+        self.assertEqual(reports["pass_rate"], 50)
+        self.assertEqual(
+            reports["performance_trend"],
+            {
+                "available": True,
+                "message": "Published result analytics loaded successfully.",
+                "data": {
+                    "total_published_results": 2,
+                    "average_score": 60,
+                    "pass_rate": 50,
+                    "monthly_trend": [{
+                        "month": "2026-01",
+                        "total_results": 2,
+                        "average_score": 60,
+                        "pass_rate": 50,
+                    }],
+                },
+            },
+        )
+        attendance = reports["attendance_status"]
+        self.assertTrue(attendance["available"])
+        self.assertEqual(attendance["message"], "Attendance summary loaded successfully.")
+        self.assertEqual(attendance["data"]["total_records"], 2)
+        self.assertEqual(attendance["data"]["present"], 1)
+        self.assertEqual(attendance["data"]["absent"], 1)
+        self.assertEqual(attendance["data"]["attendance_percentage"], 50)
 
     def test_department_summary_and_comparison_return_real_counts(self):
         summary_response = self.client.get(
@@ -5273,6 +5431,15 @@ class ReportApiTests(TestCase):
         self.assertIn("loaded", attendance["message"].lower())
         self.assertEqual(attendance["data"]["total_records"], 0)
         self.assertEqual(attendance["data"]["attendance_percentage"], 0)
+
+        overview = self.client.get("/admin/reports/overview/").json()["reports"]
+        self.assertTrue(overview["performance_trend"]["available"])
+        self.assertEqual(overview["performance_trend"]["data"]["monthly_trend"], [])
+        self.assertEqual(overview["average_score"], 0)
+        self.assertEqual(overview["pass_rate"], 0)
+        self.assertTrue(overview["attendance_status"]["available"])
+        self.assertEqual(overview["attendance_status"]["data"]["total_records"], 0)
+        self.assertEqual(overview["attendance_status"]["data"]["attendance_percentage"], 0)
 
     def test_department_summary_and_comparison_include_scoped_academic_metrics(self):
         other_department = Department.objects.create(

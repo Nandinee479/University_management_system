@@ -23,10 +23,15 @@ from .models import (
     UserProfile,
 )
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_time
-from .teacher_views import grade_for_percentage, serialize_result
+from .teacher_views import (
+    approved_teacher_required,
+    assigned_courses,
+    grade_for_percentage,
+    serialize_result,
+)
 
 def login_required_api(view_func):
     @wraps(view_func)
@@ -88,6 +93,40 @@ def _serialize_student(student):
         "phone": student.phone,
         "gender": student.gender,
     }
+
+
+def role_required(*allowed_roles):
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapper(request, *args, **kwargs):
+
+            if not request.user.is_authenticated:
+                return JsonResponse(
+                    {"error": "Please login first"},
+                    status=401
+                )
+
+            if request.user.is_superuser:
+                return view_func(request, *args, **kwargs)
+
+            try:
+                user_role = request.user.userprofile.role
+            except UserProfile.DoesNotExist:
+                return JsonResponse(
+                    {"error": "User profile not found"},
+                    status=403
+                )
+
+            if user_role not in allowed_roles:
+                return JsonResponse(
+                    {"error": "Permission denied"},
+                    status=403
+                )
+
+            return view_func(request, *args, **kwargs)
+
+        return wrapper
+    return decorator
 
 
 def _student_attendance_queryset(student):
@@ -234,29 +273,23 @@ def _clean_student_optional_fields(data, partial=False):
     return cleaned_fields, None
 
 
-@login_required_api
-def student_info(request):
-    students = Student.objects.all()
-    try:
-        profile = request.user.userprofile
-    except UserProfile.DoesNotExist:
-        profile = None
+@approved_teacher_required
+def _teacher_student_info(request):
+    course_ids = assigned_courses(request.teacher).values_list("id", flat=True)
+    students = Student.objects.filter(
+        enrollments__course_id__in=course_ids,
+    ).distinct()
+    return _serialize_student_list(request, students)
 
-    if profile is not None and profile.role == "student":
-        student, error = _approved_student_for_request(request)
-        if error:
-            return error
-        students = students.filter(pk=student.pk)
 
+def _serialize_student_list(request, students):
     search = request.GET.get('search')
     department = request.GET.get('department')
     status = request.GET.get('status')
 
     if search:
         students = students.filter(
-            name__icontains=search
-        ) | students.filter(
-            student_id__icontains=search
+            Q(name__icontains=search) | Q(student_id__icontains=search)
         )
 
     if department:
@@ -264,6 +297,13 @@ def student_info(request):
 
     if status:
         students = students.filter(status=status)
+
+    students = students.prefetch_related(
+        Prefetch(
+            "enrollments",
+            queryset=Enrollment.objects.select_related("course"),
+        )
+    )
 
     data = []
     for student in students:
@@ -276,47 +316,22 @@ def student_info(request):
             'email': student.email,
             'phone': student.phone,
             'gender': student.gender,
-            'courses': list(
-                Enrollment.objects.filter(student=student)
-                .values_list('course__title', flat=True)
-            ),
+            'courses': [
+                enrollment.course.title
+                for enrollment in student.enrollments.all()
+            ],
         })
 
     return JsonResponse(data, safe=False)
 
-def role_required(*allowed_roles):
-    def decorator(view_func):
-        @wraps(view_func)
-        def wrapper(request, *args, **kwargs):
 
-            if not request.user.is_authenticated:
-                return JsonResponse(
-                    {"error": "Please login first"},
-                    status=401
-                )
+@role_required("admin", "teacher")
+def student_info(request):
+    if not request.user.is_superuser and request.user.userprofile.role == "teacher":
+        return _teacher_student_info(request)
 
-            if request.user.is_superuser:
-                return view_func(request, *args, **kwargs)
-
-            try:
-                user_role = request.user.userprofile.role
-            except UserProfile.DoesNotExist:
-                return JsonResponse(
-                    {"error": "User profile not found"},
-                    status=403
-                )
-
-            if user_role not in allowed_roles:
-                return JsonResponse(
-                    {"error": "Permission denied"},
-                    status=403
-                )
-
-            return view_func(request, *args, **kwargs)
-
-        return wrapper
-    return decorator
-
+    students = Student.objects.all()
+    return _serialize_student_list(request, students)
 
 @role_required("admin")
 def pending_students(request):
@@ -396,25 +411,35 @@ def reject_student(request, username):
     })
 
 
-@login_required_api
+@approved_teacher_required
+def _teacher_student_detail(request, student_id):
+    student = Student.objects.filter(
+        student_id=student_id,
+        enrollments__course__assigned_teacher=request.teacher,
+    ).first()
+    if student is None:
+        return JsonResponse({"error": "Permission denied"}, status=403)
+    return JsonResponse(_serialize_student(student))
+
+
+@role_required("admin", "teacher", "student")
 def student_detail(request, student_id):
+    if not request.user.is_superuser:
+        role = request.user.userprofile.role
+        if role == "teacher":
+            return _teacher_student_detail(request, student_id)
+        if role == "student":
+            own_student, error = _approved_student_for_request(request)
+            if error:
+                return error
+            if own_student.student_id != student_id:
+                return JsonResponse(
+                    {"error": "You are not allowed to access this student's details"},
+                    status=403,
+                )
+            return JsonResponse(_serialize_student(own_student))
+
     student = get_object_or_404(Student, student_id=student_id)
-
-    try:
-        profile = request.user.userprofile
-    except UserProfile.DoesNotExist:
-        profile = None
-
-    if profile is not None and profile.role == "student":
-        own_student, error = _approved_student_for_request(request)
-        if error:
-            return error
-        if own_student.pk != student.pk:
-            return JsonResponse(
-                {"error": "You are not allowed to access this student's details"},
-                status=403,
-            )
-
     return JsonResponse(_serialize_student(student))
 
 
@@ -1982,11 +2007,13 @@ def delete_teacher(request, username):
     )
 
     username = teacher.user.username
-    teacher.user.delete()
+    if teacher.status != "inactive":
+        teacher.status = "inactive"
+        teacher.save(update_fields=["status"])
 
     return JsonResponse({
         "success": True,
-        "message": "Teacher deleted successfully",
+        "message": "Teacher deactivated successfully",
         "username": username
     })
 
@@ -4542,12 +4569,11 @@ def _published_result_analytics():
     }
 
 
-def _department_attendance_percentage(department):
-    counts = Attendance.objects.filter(course__department=department).aggregate(
+def _department_attendance_counts(department):
+    return Attendance.objects.filter(course__department=department).aggregate(
         total_records=Count("id"),
         present=Count("id", filter=Q(status="present")),
     )
-    return _percentage(counts["present"] or 0, counts["total_records"] or 0)
 
 
 def _department_academic_metrics(department):
@@ -4565,7 +4591,11 @@ def _department_academic_metrics(department):
         department=department
     ).count()
 
-    attendance = _department_attendance_percentage(department)
+    attendance_counts = _department_attendance_counts(department)
+    attendance = _percentage(
+        attendance_counts["present"] or 0,
+        attendance_counts["total_records"] or 0,
+    )
     published_results = Result.objects.filter(
         course__department=department,
         status="published",
@@ -4573,7 +4603,7 @@ def _department_academic_metrics(department):
     performance = _published_result_summary(published_results)
 
     has_academic_data = (
-        Attendance.objects.filter(course__department=department).exists()
+        attendance_counts["total_records"] > 0
         or performance["total_published_results"] > 0
     )
 
@@ -4988,6 +5018,9 @@ def reports_overview(request):
             status=405
         )
 
+    performance = _published_result_analytics()
+    attendance = _admin_attendance_summary()
+
     return JsonResponse({
         "success": True,
         "reports": {
@@ -5003,11 +5036,19 @@ def reports_overview(request):
                 "total_departments": Department.objects.count(),
                 "total_courses": Course.objects.count(),
             },
-            "performance_trend": None,
-            "attendance_status": None,
-            "average_score": None,
-            "pass_rate": None,
-            "message": "Attendance and Result data is not available yet."
+            "performance_trend": {
+                "available": True,
+                "message": "Published result analytics loaded successfully.",
+                "data": performance,
+            },
+            "attendance_status": {
+                "available": True,
+                "message": "Attendance summary loaded successfully.",
+                "data": attendance,
+            },
+            "average_score": performance["average_score"],
+            "pass_rate": performance["pass_rate"],
+            "message": "Published result and attendance analytics loaded successfully.",
         }
     })
 def test_reports_overview(request):

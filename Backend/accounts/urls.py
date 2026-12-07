@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.urls import path
 from . import views
 from . import teacher_views
@@ -117,3 +118,9 @@ urlpatterns = [
     path('admin/reports/department-comparison/', views.department_comparison, name='department_comparison'),
     path('test-department-comparison/', views.test_department_comparison, name='test_department_comparison'),
 ]
+
+if not settings.DEBUG:
+    urlpatterns = [
+        pattern for pattern in urlpatterns
+        if not str(pattern.pattern).startswith("test-")
+    ]
