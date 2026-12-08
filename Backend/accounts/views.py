@@ -1,6 +1,7 @@
 from datetime import date, datetime, time
 from functools import wraps 
 import json
+from pathlib import PurePosixPath
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
@@ -8,10 +9,13 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.validators import validate_email
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse, JsonResponse
+from django.urls import reverse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import ensure_csrf_cookie
 from .models import (
     Attendance,
+    Assignment,
+    AssignmentSubmission,
     ClassSchedule,
     Course,
     Department,
@@ -22,6 +26,7 @@ from .models import (
     Teacher,
     UserProfile,
 )
+from .assignment_file_utils import assignment_file_download_response
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
@@ -522,6 +527,197 @@ def student_results(request):
         "summary": _student_results_summary(results),
         "results": [_serialize_student_result(result) for result in results],
     })
+
+
+@approved_student_required
+def student_assignments(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+
+    assignments = Assignment.objects.filter(
+        course__enrollments__student=request.student,
+    ).select_related("course").prefetch_related(
+        Prefetch(
+            "submissions",
+            queryset=AssignmentSubmission.objects.filter(student=request.student),
+            to_attr="student_submissions",
+        )
+    ).distinct().order_by("due_date", "id")
+
+    serialized = []
+    for assignment in assignments:
+        submission = next(iter(assignment.student_submissions), None)
+        item = {
+            "id": assignment.id,
+            "course_id": assignment.course_id,
+            "course_code": assignment.course.course_code,
+            "course_title": assignment.course.title,
+            "title": assignment.title,
+            "description": assignment.description,
+            "due_date": assignment.due_date.isoformat(),
+            "total_marks": str(assignment.total_marks),
+            "submission_status": "not_submitted",
+        }
+        if submission is not None:
+            item.update({
+                "submission_id": submission.id,
+                "submission_status": (
+                    "graded" if submission.marks is not None else "submitted"
+                ),
+                "submission_text": submission.submission_text,
+                "submitted_at": submission.submitted_at.isoformat(),
+                "has_file": bool(submission.file),
+            })
+            if submission.file:
+                item["file_download_url"] = reverse(
+                    "student_assignment_submission_download",
+                    args=[submission.id],
+                )
+            if submission.marks is not None:
+                item.update({
+                    "marks": str(submission.marks),
+                    "feedback": submission.feedback,
+                    "graded_at": (
+                        submission.graded_at.isoformat()
+                        if submission.graded_at else None
+                    ),
+                })
+        serialized.append(item)
+
+    return JsonResponse({
+        "success": True,
+        "total_assignments": len(serialized),
+        "assignments": serialized,
+    })
+
+
+@approved_student_required
+def student_assignment_submit(request, assignment_id):
+    if request.method != "POST":
+        return JsonResponse({"error": "Only POST method is allowed"}, status=405)
+
+    uploaded_file = request.FILES.get("file")
+    if set(request.FILES) - {"file"}:
+        return JsonResponse({"error": "Only the file field is accepted"}, status=400)
+    if request.content_type == "application/json":
+        try:
+            data = json.loads(request.body or "{}")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JsonResponse({"error": "Invalid JSON structure"}, status=400)
+    else:
+        data = request.POST.dict()
+    if not isinstance(data, dict):
+        return JsonResponse({"error": "JSON body must be an object"}, status=400)
+    protected_fields = {
+        "assignment", "assignment_id", "student", "student_id", "marks",
+        "feedback", "graded_by", "graded_at", "submitted_at", "file",
+    }
+    if protected_fields.intersection(data):
+        return JsonResponse(
+            {"error": "Assignment, student, and grading fields are read-only"},
+            status=400,
+        )
+
+    submission_text = data.get("submission_text", "")
+    if not isinstance(submission_text, str):
+        return JsonResponse({"error": "submission_text must be a string"}, status=400)
+    submission_text = submission_text.strip()
+    if not submission_text and uploaded_file is None:
+        return JsonResponse(
+            {"error": "Provide submission_text, a file, or both"}, status=400
+        )
+    if uploaded_file is not None:
+        try:
+            AssignmentSubmission._meta.get_field("file").clean(uploaded_file, None)
+        except ValidationError as error:
+            return JsonResponse(
+                {"error": "; ".join(error.messages)}, status=400
+            )
+
+    try:
+        assignment = Assignment.objects.select_related("course").get(
+            pk=assignment_id,
+            course__enrollments__student=request.student,
+        )
+    except Assignment.DoesNotExist:
+        return JsonResponse(
+            {"error": "Assignment not found or not available to this student"},
+            status=404,
+        )
+
+    if timezone.now() > assignment.due_date:
+        return JsonResponse({"error": "Assignment deadline has passed"}, status=409)
+
+    submission, created = AssignmentSubmission.objects.get_or_create(
+        assignment=assignment,
+        student=request.student,
+        defaults={
+            "submission_text": submission_text,
+            **({"file": uploaded_file} if uploaded_file is not None else {}),
+        },
+    )
+    if not created:
+        previous_file_name = submission.file.name if submission.file else ""
+        submission.submission_text = submission_text
+        if uploaded_file is not None:
+            submission.file = uploaded_file
+        # A new response must be graded again; do not retain feedback for old work.
+        submission.marks = None
+        submission.feedback = ""
+        submission.graded_by = None
+        submission.graded_at = None
+        update_fields = [
+            "submission_text",
+            "submitted_at",
+            "marks",
+            "feedback",
+            "graded_by",
+            "graded_at",
+        ]
+        if uploaded_file is not None:
+            update_fields.append("file")
+        submission.save(update_fields=update_fields)
+        if uploaded_file is not None and previous_file_name:
+            # Upload names are generated under this directory; do not delete
+            # unexpected legacy paths from storage.
+            old_path = PurePosixPath(previous_file_name)
+            if (
+                old_path.parts
+                and old_path.parts[0] == "assignment_submissions"
+                and ".." not in old_path.parts
+            ):
+                submission.file.storage.delete(previous_file_name)
+
+    return JsonResponse({
+        "success": True,
+        "message": "Assignment submitted" if created else "Submission updated",
+        "submission": {
+            "id": submission.id,
+            "assignment_id": assignment.id,
+            "submission_text": submission.submission_text,
+            "submission_status": "submitted",
+            "submitted_at": submission.submitted_at.isoformat(),
+            "has_file": bool(submission.file),
+            "file_download_url": (
+                reverse("student_assignment_submission_download", args=[submission.id])
+                if submission.file else None
+            ),
+        },
+    }, status=201 if created else 200)
+
+
+@approved_student_required
+def student_assignment_submission_download(request, submission_id):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    submission = get_object_or_404(
+        AssignmentSubmission.objects.filter(
+            student=request.student,
+            assignment__course__enrollments__student=request.student,
+        ),
+        pk=submission_id,
+    )
+    return assignment_file_download_response(submission.file)
 
 
 def _serialize_admin_result(result):

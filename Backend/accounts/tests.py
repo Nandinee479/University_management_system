@@ -1,14 +1,19 @@
 import json
-from datetime import date, time
+import tempfile
+from datetime import date, time, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import User
-from django.db import connection
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
-from django.test import Client, TestCase, TransactionTestCase
+from django.test import Client, TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 
 from .models import (
     Attendance,
+    Assignment,
+    AssignmentSubmission,
     ClassSchedule,
     Course,
     Department,
@@ -3729,6 +3734,464 @@ class NoticeApiTests(TestCase):
         self.assertEqual(create_with_token.status_code, 201)
 
 
+class StudentAssignmentApiTests(TestCase):
+    def setUp(self):
+        self.media_directory = tempfile.TemporaryDirectory()
+        media_settings = override_settings(MEDIA_ROOT=self.media_directory.name)
+        media_settings.enable()
+        self.addCleanup(self.media_directory.cleanup)
+        self.addCleanup(media_settings.disable)
+
+        department = Department.objects.create(name="Assignments", code="ASM")
+        teacher_user = User.objects.create_user(
+            username="student-assignment-teacher",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        self.teacher = Teacher.objects.create(
+            user=teacher_user,
+            full_name="Assignment Teacher",
+            email="student-assignment-teacher@example.com",
+            phone="555-0501",
+            gender="other",
+            department="ASM",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        course = Course.objects.create(
+            course_code="ASM101",
+            title="Assignment Course",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=self.teacher.full_name,
+            assigned_teacher=self.teacher,
+        )
+        self.student = Student.objects.create(
+            name="Enrolled Student",
+            student_id="ASM-001",
+            department="ASM",
+        )
+        self.student_user = User.objects.create_user(
+            username="enrolled-assignment-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        Enrollment.objects.create(student=self.student, course=course)
+
+        self.other_student = Student.objects.create(
+            name="Other Enrolled Student",
+            student_id="ASM-002",
+            department="ASM",
+        )
+        self.other_student_user = User.objects.create_user(
+            username="other-assignment-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.other_student_user,
+            role="student",
+            status="approved",
+            student=self.other_student,
+        )
+        Enrollment.objects.create(student=self.other_student, course=course)
+
+        self.unenrolled_student = Student.objects.create(
+            name="Unenrolled Student",
+            student_id="ASM-003",
+            department="ASM",
+        )
+        self.unenrolled_user = User.objects.create_user(
+            username="unenrolled-assignment-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=self.unenrolled_user,
+            role="student",
+            status="approved",
+            student=self.unenrolled_student,
+        )
+
+        self.assignment = Assignment.objects.create(
+            course=course,
+            created_by=self.teacher,
+            title="Assignment One",
+            description="Answer the questions.",
+            due_date=timezone.now() + timedelta(days=2),
+            total_marks=Decimal("20.00"),
+        )
+        self.unsubmitted_assignment = Assignment.objects.create(
+            course=course,
+            created_by=self.teacher,
+            title="Assignment Two",
+            due_date=timezone.now() + timedelta(days=3),
+            total_marks=Decimal("10.00"),
+        )
+        self.client.force_login(self.student_user)
+
+    def test_assignment_list_is_enrollment_scoped_and_shows_only_own_grade(self):
+        AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.student,
+            submission_text="My private answer",
+            marks=Decimal("18.00"),
+            feedback="Good work.",
+            graded_by=self.teacher,
+            graded_at=timezone.now(),
+        )
+        AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.other_student,
+            submission_text="Another student's private answer",
+            marks=Decimal("2.00"),
+            feedback="Private feedback.",
+            graded_by=self.teacher,
+            graded_at=timezone.now(),
+        )
+
+        response = self.client.get("/student/assignments/")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_assignments"], 2)
+        by_id = {item["id"]: item for item in body["assignments"]}
+        own_assignment = by_id[self.assignment.id]
+        self.assertEqual(own_assignment["submission_status"], "graded")
+        self.assertEqual(own_assignment["submission_text"], "My private answer")
+        self.assertEqual(own_assignment["marks"], "18.00")
+        self.assertEqual(own_assignment["feedback"], "Good work.")
+        self.assertNotIn("Another student's private answer", response.content.decode())
+        self.assertNotIn("Private feedback.", response.content.decode())
+        self.assertEqual(
+            by_id[self.unsubmitted_assignment.id]["submission_status"],
+            "not_submitted",
+        )
+        self.assertNotIn("marks", by_id[self.unsubmitted_assignment.id])
+        self.assertNotIn("feedback", by_id[self.unsubmitted_assignment.id])
+
+    def test_unauthenticated_student_assignment_requests_are_rejected(self):
+        self.client.logout()
+
+        listing = self.client.get("/student/assignments/")
+        submission = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "Answer"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(listing.status_code, 401)
+        self.assertEqual(submission.status_code, 401)
+
+    def test_student_can_submit_and_resubmit_only_their_own_text(self):
+        spoofed = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({
+                "submission_text": "Attempted spoof",
+                "student_id": self.other_student.student_id,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(spoofed.status_code, 400)
+        self.assertFalse(AssignmentSubmission.objects.exists())
+
+        empty = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "   "}),
+            content_type="application/json",
+        )
+        self.assertEqual(empty.status_code, 400)
+
+        first = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "First answer"}),
+            content_type="application/json",
+        )
+        self.assertEqual(first.status_code, 201)
+        submission = AssignmentSubmission.objects.get(
+            assignment=self.assignment,
+            student=self.student,
+        )
+        original_id = submission.id
+        self.assertEqual(first.json()["submission"]["submission_status"], "submitted")
+
+        submission.marks = Decimal("10.00")
+        submission.feedback = "Old feedback"
+        submission.graded_by = self.teacher
+        submission.graded_at = timezone.now()
+        submission.save()
+
+        second = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "Revised answer"}),
+            content_type="application/json",
+        )
+        self.assertEqual(second.status_code, 200)
+        submission.refresh_from_db()
+        self.assertEqual(submission.id, original_id)
+        self.assertEqual(submission.submission_text, "Revised answer")
+        self.assertIsNone(submission.marks)
+        self.assertEqual(submission.feedback, "")
+        self.assertIsNone(submission.graded_by)
+        self.assertIsNone(submission.graded_at)
+        self.assertEqual(AssignmentSubmission.objects.count(), 1)
+
+    def test_non_enrolled_student_cannot_list_or_submit_assignment(self):
+        self.client.force_login(self.unenrolled_user)
+
+        listing = self.client.get("/student/assignments/")
+        submission = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "Unauthorized answer"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.json()["total_assignments"], 0)
+        self.assertEqual(submission.status_code, 404)
+        self.assertFalse(AssignmentSubmission.objects.exists())
+
+    def test_student_cannot_submit_after_deadline(self):
+        self.assignment.due_date = timezone.now() - timedelta(seconds=1)
+        self.assignment.save(update_fields=["due_date"])
+
+        response = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data=json.dumps({"submission_text": "Late answer"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(AssignmentSubmission.objects.exists())
+
+    def test_student_cannot_access_teacher_submission_or_grading_endpoints(self):
+        submission = AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.student,
+            submission_text="My answer",
+        )
+
+        submissions = self.client.get(
+            f"/teacher/assignments/{self.assignment.id}/submissions/"
+        )
+        grade = self.client.put(
+            f"/teacher/assignment-submissions/{submission.id}/grade/",
+            data=json.dumps({"marks": "10.00"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(submissions.status_code, 403)
+        self.assertEqual(grade.status_code, 403)
+        submission.refresh_from_db()
+        self.assertIsNone(submission.marks)
+
+    def test_file_upload_accepts_allowed_extensions_and_rejects_invalid_files(self):
+        for extension in ("pdf", "docx", "doc", "jpg", "jpeg", "png"):
+            with self.subTest(extension=extension):
+                response = self.client.post(
+                    f"/student/assignments/{self.assignment.id}/submit/",
+                    data={
+                        "file": SimpleUploadedFile(
+                            f"answer.{extension}", b"file contents"
+                        ),
+                    },
+                )
+                self.assertIn(response.status_code, (200, 201))
+                self.assertTrue(response.json()["submission"]["has_file"])
+
+        blocked = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data={"file": SimpleUploadedFile("answer.exe", b"not allowed")},
+        )
+        oversized = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data={
+                "file": SimpleUploadedFile(
+                    "large.pdf", b"x" * (5 * 1024 * 1024 + 1)
+                ),
+            },
+        )
+        empty = self.client.post(
+            f"/student/assignments/{self.assignment.id}/submit/",
+            data={},
+        )
+
+        self.assertEqual(blocked.status_code, 400)
+        self.assertEqual(oversized.status_code, 400)
+        self.assertEqual(empty.status_code, 400)
+
+    def test_student_download_is_private_and_requires_current_enrollment(self):
+        submission = AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.student,
+            file=SimpleUploadedFile("private.pdf", b"private assignment file"),
+        )
+        own_download = self.client.get(
+            f"/student/assignment-submissions/{submission.id}/download/"
+        )
+        self.assertEqual(own_download.status_code, 200)
+        self.assertIn("attachment", own_download["Content-Disposition"])
+        self.assertEqual(b"".join(own_download.streaming_content), b"private assignment file")
+
+        self.client.force_login(self.other_student_user)
+        other_student_download = self.client.get(
+            f"/student/assignment-submissions/{submission.id}/download/"
+        )
+        self.assertEqual(other_student_download.status_code, 404)
+
+        self.client.force_login(self.unenrolled_user)
+        unenrolled_download = self.client.get(
+            f"/student/assignment-submissions/{submission.id}/download/"
+        )
+        self.assertEqual(unenrolled_download.status_code, 404)
+
+    def test_teacher_download_requires_current_course_assignment(self):
+        submission = AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.student,
+            file=SimpleUploadedFile("teacher.pdf", b"teacher access"),
+        )
+        self.client.force_login(self.teacher.user)
+        allowed = self.client.get(
+            f"/teacher/assignment-submissions/{submission.id}/download/"
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(b"".join(allowed.streaming_content), b"teacher access")
+
+        other_teacher_user = User.objects.create_user(
+            username="upload-other-teacher", password="test-password"
+        )
+        UserProfile.objects.create(
+            user=other_teacher_user, role="teacher", status="approved"
+        )
+        other_teacher = Teacher.objects.create(
+            user=other_teacher_user,
+            full_name="Other Upload Teacher",
+            email="upload-other-teacher@example.com",
+            phone="555-0502",
+            gender="other",
+            department="ASM",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.client.force_login(other_teacher_user)
+        denied = self.client.get(
+            f"/teacher/assignment-submissions/{submission.id}/download/"
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_download_rejects_path_traversal_in_stored_file_name(self):
+        submission = AssignmentSubmission.objects.create(
+            assignment=self.assignment,
+            student=self.student,
+            submission_text="A response",
+        )
+        submission.file.name = "../settings.py"
+        submission.save(update_fields=["file"])
+
+        response = self.client.get(
+            f"/student/assignment-submissions/{submission.id}/download/"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+
+class AssignmentModelTests(TestCase):
+    def setUp(self):
+        department = Department.objects.create(
+            name="Assignment Department",
+            code="ASG",
+        )
+        teacher_user = User.objects.create_user(
+            username="assignment-teacher",
+            password="test-password",
+        )
+        self.teacher = Teacher.objects.create(
+            user=teacher_user,
+            full_name="Assignment Teacher",
+            email="assignment-teacher@example.com",
+            phone="555-0401",
+            gender="other",
+            department="ASG",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.course = Course.objects.create(
+            course_code="ASG101",
+            title="Assignment Course",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name=self.teacher.full_name,
+            assigned_teacher=self.teacher,
+        )
+        self.student = Student.objects.create(
+            name="Assignment Student",
+            student_id="ASG-001",
+            department="ASG",
+        )
+
+    def test_assignment_and_submission_relationships(self):
+        assignment = Assignment.objects.create(
+            course=self.course,
+            created_by=self.teacher,
+            title="First Assignment",
+            description="Complete the exercise.",
+            due_date=timezone.now() + timedelta(days=7),
+            total_marks=Decimal("100.00"),
+        )
+        graded_at = timezone.now()
+        submission = AssignmentSubmission.objects.create(
+            assignment=assignment,
+            student=self.student,
+            submission_text="My response",
+            marks=Decimal("85.00"),
+            feedback="Good work.",
+            graded_by=self.teacher,
+            graded_at=graded_at,
+        )
+
+        self.assertEqual(assignment.course, self.course)
+        self.assertEqual(assignment.created_by, self.teacher)
+        self.assertEqual(assignment.submissions.get(), submission)
+        self.assertEqual(submission.assignment, assignment)
+        self.assertEqual(submission.student, self.student)
+        self.assertEqual(submission.marks, Decimal("85.00"))
+        self.assertEqual(submission.graded_by, self.teacher)
+        self.assertEqual(submission.graded_at, graded_at)
+        self.assertTrue(assignment.created_at)
+        self.assertTrue(assignment.updated_at)
+        self.assertTrue(submission.submitted_at)
+
+    def test_only_one_submission_per_assignment_and_student(self):
+        assignment = Assignment.objects.create(
+            course=self.course,
+            created_by=self.teacher,
+            title="Unique Submission Assignment",
+            due_date=timezone.now() + timedelta(days=7),
+            total_marks=Decimal("20.00"),
+        )
+        AssignmentSubmission.objects.create(
+            assignment=assignment,
+            student=self.student,
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                AssignmentSubmission.objects.create(
+                    assignment=assignment,
+                    student=self.student,
+                )
+
+
 class ResultWorkflowApiTests(TestCase):
     def setUp(self):
         self.department = Department.objects.create(
@@ -4403,6 +4866,239 @@ class TeacherPanelApiTests(TestCase):
             f"/teacher/results/{result_id}/delete/"
         )
         self.assertEqual(deleted.status_code, 200)
+
+    def test_assignment_create_list_update_submissions_and_grading(self):
+        payload = {
+            "course": self.course.id,
+            "title": "Lab Assignment",
+            "description": "Complete the lab work.",
+            "due_date": "2026-12-20T12:00:00+00:00",
+            "total_marks": "20.00",
+            "created_by": 999999,
+        }
+        created = self.client.post(
+            "/teacher/assignments/",
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+        self.assertEqual(created.status_code, 201)
+        assignment_data = created.json()["assignment"]
+        assignment = Assignment.objects.get(pk=assignment_data["id"])
+        self.assertEqual(assignment.created_by, self.teacher)
+        self.assertEqual(assignment.course, self.course)
+        self.assertEqual(assignment_data["title"], "Lab Assignment")
+
+        listed = self.client.get("/teacher/assignments/")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["total_assignments"], 1)
+        self.assertEqual(listed.json()["assignments"][0]["id"], assignment.id)
+
+        updated = self.client.put(
+            f"/teacher/assignments/{assignment.id}/",
+            data=json.dumps({"title": "Updated Lab", "total_marks": "25.00"}),
+            content_type="application/json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.title, "Updated Lab")
+        self.assertEqual(assignment.total_marks, Decimal("25.00"))
+
+        submission = AssignmentSubmission.objects.create(
+            assignment=assignment,
+            student=self.student,
+            submission_text="Student response",
+        )
+        submissions = self.client.get(
+            f"/teacher/assignments/{assignment.id}/submissions/"
+        )
+        self.assertEqual(submissions.status_code, 200)
+        self.assertEqual(submissions.json()["total_submissions"], 1)
+        self.assertEqual(
+            submissions.json()["submissions"][0]["student_id"],
+            self.student.student_id,
+        )
+
+        graded = self.client.put(
+            f"/teacher/assignment-submissions/{submission.id}/grade/",
+            data=json.dumps({
+                "marks": "23.50",
+                "feedback": "Strong work.",
+                "graded_by": 999999,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(graded.status_code, 200)
+        submission.refresh_from_db()
+        self.assertEqual(submission.marks, Decimal("23.50"))
+        self.assertEqual(submission.feedback, "Strong work.")
+        self.assertEqual(submission.graded_by, self.teacher)
+        self.assertIsNotNone(submission.graded_at)
+
+    def test_assignment_and_grade_validation(self):
+        missing_title = self.client.post(
+            "/teacher/assignments/",
+            data=json.dumps({
+                "course": self.course.id,
+                "due_date": "2026-12-20T12:00:00+00:00",
+                "total_marks": "20",
+            }),
+            content_type="application/json",
+        )
+        invalid_date = self.client.post(
+            "/teacher/assignments/",
+            data=json.dumps({
+                "course": self.course.id,
+                "title": "Bad Date",
+                "due_date": "not-a-date",
+                "total_marks": "20",
+            }),
+            content_type="application/json",
+        )
+        invalid_total = self.client.post(
+            "/teacher/assignments/",
+            data=json.dumps({
+                "course": self.course.id,
+                "title": "Bad Total",
+                "due_date": "2026-12-20T12:00:00+00:00",
+                "total_marks": "0",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(missing_title.status_code, 400)
+        self.assertEqual(invalid_date.status_code, 400)
+        self.assertEqual(invalid_total.status_code, 400)
+        self.assertFalse(Assignment.objects.exists())
+
+        assignment = Assignment.objects.create(
+            course=self.course,
+            created_by=self.teacher,
+            title="Grade Validation",
+            due_date=timezone.now() + timedelta(days=1),
+            total_marks=Decimal("20.00"),
+        )
+        submission = AssignmentSubmission.objects.create(
+            assignment=assignment,
+            student=self.student,
+        )
+        for marks in ("-1", "20.01"):
+            with self.subTest(marks=marks):
+                response = self.client.put(
+                    f"/teacher/assignment-submissions/{submission.id}/grade/",
+                    data=json.dumps({"marks": marks}),
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+        submission.refresh_from_db()
+        self.assertIsNone(submission.marks)
+        self.assertIsNone(submission.graded_by)
+
+    def test_assignment_endpoints_require_an_approved_teacher(self):
+        assignment = Assignment.objects.create(
+            course=self.course,
+            created_by=self.teacher,
+            title="Private Assignment",
+            due_date=timezone.now() + timedelta(days=1),
+            total_marks=Decimal("10.00"),
+        )
+        submission = AssignmentSubmission.objects.create(
+            assignment=assignment,
+            student=self.student,
+        )
+        paths = (
+            ("GET", "/teacher/assignments/"),
+            ("POST", "/teacher/assignments/"),
+            ("PUT", f"/teacher/assignments/{assignment.id}/"),
+            ("GET", f"/teacher/assignments/{assignment.id}/submissions/"),
+            ("PUT", f"/teacher/assignment-submissions/{submission.id}/grade/"),
+        )
+
+        self.client.logout()
+        for method, path in paths:
+            with self.subTest(role="anonymous", method=method, path=path):
+                response = getattr(self.client, method.lower())(path)
+                self.assertEqual(response.status_code, 401)
+
+        student_user = User.objects.create_user(
+            username="assignment-student",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=student_user,
+            role="student",
+            status="approved",
+            student=self.student,
+        )
+        self.client.login(username="assignment-student", password="test-password")
+        for method, path in paths:
+            with self.subTest(role="student", method=method, path=path):
+                response = getattr(self.client, method.lower())(path)
+                self.assertEqual(response.status_code, 403)
+
+    def test_teacher_cannot_access_another_teachers_assignments_or_submissions(self):
+        other_teacher_user = User.objects.create_user(
+            username="assignment-teacher-2",
+            password="test-password",
+        )
+        UserProfile.objects.create(
+            user=other_teacher_user,
+            role="teacher",
+            status="approved",
+        )
+        other_teacher = Teacher.objects.create(
+            user=other_teacher_user,
+            full_name="Other Assignment Teacher",
+            email="other-assignment-teacher@example.com",
+            phone="555-0102",
+            gender="other",
+            department="CSE",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.other_course.assigned_teacher = other_teacher
+        self.other_course.save(update_fields=["assigned_teacher"])
+        other_assignment = Assignment.objects.create(
+            course=self.other_course,
+            created_by=other_teacher,
+            title="Other Teacher Assignment",
+            due_date=timezone.now() + timedelta(days=1),
+            total_marks=Decimal("15.00"),
+        )
+        other_submission = AssignmentSubmission.objects.create(
+            assignment=other_assignment,
+            student=self.student,
+        )
+
+        rejected_course = self.client.post(
+            "/teacher/assignments/",
+            data=json.dumps({
+                "course": self.other_course.id,
+                "title": "Unauthorized Assignment",
+                "due_date": "2026-12-20T12:00:00+00:00",
+                "total_marks": "10",
+            }),
+            content_type="application/json",
+        )
+        rejected_update = self.client.put(
+            f"/teacher/assignments/{other_assignment.id}/",
+            data=json.dumps({"title": "Changed"}),
+            content_type="application/json",
+        )
+        rejected_submissions = self.client.get(
+            f"/teacher/assignments/{other_assignment.id}/submissions/"
+        )
+        rejected_grade = self.client.put(
+            f"/teacher/assignment-submissions/{other_submission.id}/grade/",
+            data=json.dumps({"marks": "5"}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(rejected_course.status_code, 403)
+        self.assertEqual(rejected_update.status_code, 403)
+        self.assertEqual(rejected_submissions.status_code, 403)
+        self.assertEqual(rejected_grade.status_code, 403)
+        other_submission.refresh_from_db()
+        self.assertIsNone(other_submission.marks)
 
     def test_pending_inactive_and_unassigned_rejections(self):
         self.teacher.status = "inactive"

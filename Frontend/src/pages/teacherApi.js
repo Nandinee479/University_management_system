@@ -35,6 +35,9 @@ export async function fetchTeacherApi(
   fallbackMessage = "Teacher API request failed"
 ) {
   const method = (options.method || "GET").toUpperCase();
+  const responseType = options.responseType;
+  const fetchOptions = { ...options };
+  delete fetchOptions.responseType;
   const headers = { ...(options.headers || {}) };
 
   if (!SAFE_METHODS.has(method)) {
@@ -42,10 +45,36 @@ export async function fetchTeacherApi(
   }
 
   const response = await fetch(url, {
-    ...options,
+    ...fetchOptions,
     credentials: "include",
     headers,
   });
+
+  if (responseType === "blob") {
+    if (!response.ok) {
+      const responseText = await response.text();
+      let data = {};
+      try {
+        data = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        // Keep the caller's fallback when the server returns a non-JSON error.
+      }
+      const status = `HTTP ${response.status}${
+        response.statusText ? ` ${response.statusText}` : ""
+      }`;
+      const backendError =
+        data && typeof data === "object" ? data.error || data.message : null;
+      throw new Error(`${backendError || fallbackMessage} (${status})`);
+    }
+
+    const disposition = response.headers.get("content-disposition") || "";
+    const filenameMatch = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
+    return {
+      blob: await response.blob(),
+      filename: filenameMatch?.[1] || "assignment-submission",
+    };
+  }
+
   const responseText = await response.text();
   const status = `HTTP ${response.status}${
     response.statusText ? ` ${response.statusText}` : ""

@@ -1,5 +1,20 @@
+import os
+import uuid
+
+from django.core.exceptions import ValidationError
+from django.core.validators import FileExtensionValidator
 from django.db import models
 from django.contrib.auth.models import User
+
+
+def assignment_submission_upload_to(instance, filename):
+    extension = os.path.splitext(os.path.basename(filename))[1].lower()
+    return f"assignment_submissions/{uuid.uuid4().hex}{extension}"
+
+
+def validate_assignment_file_size(upload):
+    if upload.size > 5 * 1024 * 1024:
+        raise ValidationError("File size must not exceed 5 MB.")
 
 
 class Student(models.Model):
@@ -251,6 +266,81 @@ class Teacher(models.Model):
 
     def __str__(self):
         return self.full_name
+
+
+class Assignment(models.Model):
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name="assignments",
+    )
+    created_by = models.ForeignKey(
+        Teacher,
+        on_delete=models.PROTECT,
+        related_name="created_assignments",
+    )
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default="")
+    due_date = models.DateTimeField()
+    total_marks = models.DecimalField(max_digits=7, decimal_places=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.title
+
+
+class AssignmentSubmission(models.Model):
+    ALLOWED_FILE_EXTENSIONS = ["pdf", "docx", "doc", "jpg", "jpeg", "png"]
+
+    assignment = models.ForeignKey(
+        Assignment,
+        on_delete=models.CASCADE,
+        related_name="submissions",
+    )
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name="assignment_submissions",
+    )
+    submission_text = models.TextField(blank=True, default="")
+    file = models.FileField(
+        upload_to=assignment_submission_upload_to,
+        blank=True,
+        null=True,
+        validators=[
+            FileExtensionValidator(allowed_extensions=ALLOWED_FILE_EXTENSIONS),
+            validate_assignment_file_size,
+        ],
+    )
+    submitted_at = models.DateTimeField(auto_now=True)
+    marks = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    feedback = models.TextField(blank=True, default="")
+    graded_by = models.ForeignKey(
+        Teacher,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="graded_assignment_submissions",
+    )
+    graded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["assignment", "student"],
+                name="unique_assignment_student_submission",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.student.student_id} - {self.assignment.title}"
+
 
 class Department(models.Model):
     name = models.CharField(max_length=100, unique=True)

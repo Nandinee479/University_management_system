@@ -1,0 +1,181 @@
+.teacher-assignments-page {
+  min-width: 0;
+}
+
+.teacher-assignment-form-card,
+.teacher-assignment-list-card,
+.teacher-assignment-submissions-card {
+  display: grid;
+  gap: 18px;
+}
+
+.teacher-assignment-section-heading,
+.teacher-assignment-submission-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.teacher-assignment-section-heading h2,
+.teacher-assignment-submission-heading h3 {
+  margin: 0;
+  color: #152746;
+}
+
+.teacher-assignment-section-heading h2 {
+  font-size: 19px;
+}
+
+.teacher-assignment-section-heading p,
+.teacher-assignment-submission-heading p {
+  margin: 5px 0 0;
+  color: #7183a2;
+  font-size: 13px;
+}
+
+.teacher-assignment-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.teacher-assignment-form label,
+.teacher-assignment-grade-form label {
+  display: grid;
+  gap: 6px;
+  color: #7183a2;
+  font-size: 13px;
+}
+
+.teacher-assignment-form input,
+.teacher-assignment-form select,
+.teacher-assignment-form textarea,
+.teacher-assignment-grade-form input,
+.teacher-assignment-grade-form textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #dfe5ef;
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: white;
+  color: #152746;
+  font: inherit;
+}
+
+.teacher-assignment-form textarea,
+.teacher-assignment-grade-form textarea {
+  resize: vertical;
+}
+
+.teacher-assignment-form label small {
+  color: #7183a2;
+}
+
+.teacher-assignment-wide {
+  grid-column: 1 / -1;
+}
+
+.teacher-assignment-form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.teacher-assignment-table td:first-child {
+  min-width: 190px;
+}
+
+.teacher-assignment-table td:first-child small {
+  display: block;
+  max-width: 360px;
+  margin-top: 4px;
+  color: #7183a2;
+}
+
+.teacher-assignment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.teacher-assignment-submission-list {
+  display: grid;
+  gap: 14px;
+}
+
+.teacher-assignment-submission {
+  display: grid;
+  gap: 14px;
+  border: 1px solid #edf0f5;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.teacher-assignment-submission-heading h3 {
+  font-size: 16px;
+}
+
+.teacher-assignment-status {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.teacher-assignment-status.is-pending {
+  background: #fff4d6;
+  color: #8a5a00;
+}
+
+.teacher-assignment-status.is-graded {
+  background: #e7f6ef;
+  color: #087a55;
+}
+
+.teacher-assignment-submission-text {
+  overflow-wrap: anywhere;
+  border-radius: 9px;
+  padding: 12px;
+  background: #f7f9fc;
+  color: #263958;
+  white-space: pre-wrap;
+}
+
+.teacher-assignment-existing-feedback,
+.teacher-assignment-description {
+  margin: 0;
+  color: #526782;
+  white-space: pre-wrap;
+}
+
+.teacher-assignment-grade-form {
+  display: grid;
+  grid-template-columns: minmax(130px, 0.5fr) minmax(220px, 1.5fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.teacher-assignment-success {
+  border: 1px solid #b7e4c7;
+  border-radius: 12px;
+  padding: 14px 18px;
+  background: #effaf3;
+  color: #087a55;
+}
+
+@media (max-width: 760px) {
+  .teacher-assignment-form,
+  .teacher-assignment-grade-form {
+    grid-template-columns: 1fr;
+  }
+
+  .teacher-assignment-wide {
+    grid-column: auto;
+  }
+
+  .teacher-assignment-section-heading,
+  .teacher-assignment-submission-heading {
+    flex-direction: column;
+  }
+}

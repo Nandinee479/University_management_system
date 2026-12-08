@@ -8,10 +8,14 @@ from django.db import IntegrityError, transaction
 from django.db.models import Avg, Count, Q
 from django.http import JsonResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import ensure_csrf_cookie
 
+from .assignment_file_utils import assignment_file_download_response
 from .models import (
     Attendance,
+    Assignment,
+    AssignmentSubmission,
     ClassSchedule,
     Course,
     Enrollment,
@@ -68,6 +72,302 @@ def course_or_error(teacher, course_id):
         ), None
     except (Course.DoesNotExist, ValueError, TypeError):
         return None, JsonResponse({"error": "Course not found or not assigned"}, status=403)
+
+
+def _assignment_or_error(teacher, assignment_id):
+    try:
+        return Assignment.objects.select_related(
+            "course", "created_by"
+        ).get(
+            id=assignment_id,
+            course__assigned_teacher=teacher,
+        ), None
+    except (Assignment.DoesNotExist, ValueError, TypeError):
+        return None, JsonResponse(
+            {"error": "Assignment not found or access denied"},
+            status=403,
+        )
+
+
+def _assignment_submission_or_error(teacher, submission_id):
+    try:
+        return AssignmentSubmission.objects.select_related(
+            "assignment__course", "student", "graded_by"
+        ).get(
+            id=submission_id,
+            assignment__course__assigned_teacher=teacher,
+        ), None
+    except (AssignmentSubmission.DoesNotExist, ValueError, TypeError):
+        return None, JsonResponse(
+            {"error": "Submission not found or access denied"},
+            status=403,
+        )
+
+
+def _serialize_assignment(assignment):
+    return {
+        "id": assignment.id,
+        "course_id": assignment.course_id,
+        "course_code": assignment.course.course_code,
+        "course_title": assignment.course.title,
+        "title": assignment.title,
+        "description": assignment.description,
+        "due_date": assignment.due_date.isoformat(),
+        "total_marks": str(assignment.total_marks),
+        "created_by": assignment.created_by.full_name,
+        "created_at": assignment.created_at.isoformat(),
+        "updated_at": assignment.updated_at.isoformat(),
+    }
+
+
+def _serialize_assignment_submission(submission):
+    data = {
+        "id": submission.id,
+        "assignment_id": submission.assignment_id,
+        "student_id": submission.student.student_id,
+        "student_name": submission.student.name,
+        "submission_text": submission.submission_text,
+        "submitted_at": submission.submitted_at.isoformat(),
+        "marks": str(submission.marks) if submission.marks is not None else None,
+        "feedback": submission.feedback,
+        "graded_by": (
+            submission.graded_by.full_name if submission.graded_by_id else None
+        ),
+        "graded_at": submission.graded_at.isoformat() if submission.graded_at else None,
+        "has_file": bool(submission.file),
+    }
+    data["file_download_url"] = (
+        f"/teacher/assignment-submissions/{submission.id}/download/"
+        if submission.file else None
+    )
+    return data
+
+
+def _parse_assignment_total_marks(value):
+    try:
+        marks = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None, JsonResponse(
+            {"error": "A valid total_marks value is required"}, status=400
+        )
+    if not marks.is_finite() or marks <= 0:
+        return None, JsonResponse(
+            {"error": "total_marks must be a positive number"}, status=400
+        )
+    try:
+        Assignment._meta.get_field("total_marks").clean(marks, None)
+    except ValidationError as error:
+        return None, JsonResponse(
+            {"error": f"total_marks: {'; '.join(error.messages)}"}, status=400
+        )
+    return marks, None
+
+
+def _parse_assignment_due_date(value):
+    if not isinstance(value, str):
+        return None
+    due_date = parse_datetime(value)
+    if due_date is None:
+        return None
+    if timezone.is_naive(due_date):
+        due_date = timezone.make_aware(due_date, timezone.get_current_timezone())
+    return due_date
+
+
+@approved_teacher_required
+def teacher_assignments(request):
+    if request.method == "GET":
+        course_ids = assigned_courses(request.teacher).values_list("id", flat=True)
+        assignments = Assignment.objects.filter(
+            course_id__in=course_ids,
+        ).select_related("course", "created_by").order_by("due_date", "id")
+        serialized = [_serialize_assignment(item) for item in assignments]
+        return JsonResponse({
+            "success": True,
+            "total_assignments": len(serialized),
+            "assignments": serialized,
+        })
+
+    if request.method != "POST":
+        return JsonResponse({"error": "Only GET and POST methods are allowed"}, status=405)
+
+    data, error = parse_json(request)
+    if error:
+        return error
+
+    course_id = data.get("course")
+    if isinstance(course_id, bool) or not isinstance(course_id, (int, str)):
+        return JsonResponse({"error": "A valid course is required"}, status=400)
+    if isinstance(course_id, str) and not course_id.isdecimal():
+        return JsonResponse({"error": "A valid course is required"}, status=400)
+    course, error = course_or_error(request.teacher, course_id)
+    if error:
+        return error
+
+    title = data.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return JsonResponse({"error": "Title is required"}, status=400)
+    title = title.strip()
+    try:
+        title = Assignment._meta.get_field("title").clean(title, None)
+    except ValidationError as error:
+        return JsonResponse({"error": f"title: {'; '.join(error.messages)}"}, status=400)
+
+    description = data.get("description", "")
+    if not isinstance(description, str):
+        return JsonResponse({"error": "description must be a string"}, status=400)
+
+    due_date = _parse_assignment_due_date(data.get("due_date"))
+    if due_date is None:
+        return JsonResponse({"error": "due_date must be a valid ISO datetime"}, status=400)
+
+    total_marks, error = _parse_assignment_total_marks(data.get("total_marks"))
+    if error:
+        return error
+
+    assignment = Assignment.objects.create(
+        course=course,
+        created_by=request.teacher,
+        title=title,
+        description=description,
+        due_date=due_date,
+        total_marks=total_marks,
+    )
+    assignment = Assignment.objects.select_related("course", "created_by").get(
+        pk=assignment.pk
+    )
+    return JsonResponse({
+        "success": True,
+        "message": "Assignment created",
+        "assignment": _serialize_assignment(assignment),
+    }, status=201)
+
+
+@approved_teacher_required
+def teacher_assignment_update(request, assignment_id):
+    if request.method != "PUT":
+        return JsonResponse({"error": "Only PUT method is allowed"}, status=405)
+    assignment, error = _assignment_or_error(request.teacher, assignment_id)
+    if error:
+        return error
+
+    data, error = parse_json(request)
+    if error:
+        return error
+    if "course" in data:
+        return JsonResponse({"error": "Assignment course cannot be changed"}, status=400)
+
+    if "title" in data:
+        title = data["title"]
+        if not isinstance(title, str) or not title.strip():
+            return JsonResponse({"error": "Title is required"}, status=400)
+        try:
+            assignment.title = Assignment._meta.get_field("title").clean(
+                title.strip(), None
+            )
+        except ValidationError as error:
+            return JsonResponse({"error": f"title: {'; '.join(error.messages)}"}, status=400)
+
+    if "description" in data:
+        if not isinstance(data["description"], str):
+            return JsonResponse({"error": "description must be a string"}, status=400)
+        assignment.description = data["description"]
+
+    if "due_date" in data:
+        due_date = _parse_assignment_due_date(data["due_date"])
+        if due_date is None:
+            return JsonResponse({"error": "due_date must be a valid ISO datetime"}, status=400)
+        assignment.due_date = due_date
+
+    if "total_marks" in data:
+        total_marks, error = _parse_assignment_total_marks(data["total_marks"])
+        if error:
+            return error
+        assignment.total_marks = total_marks
+
+    assignment.save()
+    assignment = Assignment.objects.select_related("course", "created_by").get(
+        pk=assignment.pk
+    )
+    return JsonResponse({
+        "success": True,
+        "message": "Assignment updated",
+        "assignment": _serialize_assignment(assignment),
+    })
+
+
+@approved_teacher_required
+def teacher_assignment_submissions(request, assignment_id):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    assignment, error = _assignment_or_error(request.teacher, assignment_id)
+    if error:
+        return error
+    submissions = AssignmentSubmission.objects.filter(
+        assignment=assignment,
+    ).select_related("student", "graded_by").order_by("student__name", "id")
+    serialized = [_serialize_assignment_submission(item) for item in submissions]
+    return JsonResponse({
+        "success": True,
+        "total_submissions": len(serialized),
+        "submissions": serialized,
+    })
+
+
+@approved_teacher_required
+def teacher_assignment_submission_grade(request, submission_id):
+    if request.method != "PUT":
+        return JsonResponse({"error": "Only PUT method is allowed"}, status=405)
+    submission, error = _assignment_submission_or_error(
+        request.teacher, submission_id
+    )
+    if error:
+        return error
+
+    data, error = parse_json(request)
+    if error:
+        return error
+    try:
+        marks = Decimal(str(data["marks"]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        return JsonResponse({"error": "A valid marks value is required"}, status=400)
+    if not marks.is_finite() or marks < 0:
+        return JsonResponse({"error": "Marks must be a non-negative number"}, status=400)
+    if marks > submission.assignment.total_marks:
+        return JsonResponse(
+            {"error": "Marks cannot exceed assignment total_marks"}, status=400
+        )
+    try:
+        AssignmentSubmission._meta.get_field("marks").clean(marks, None)
+    except ValidationError as error:
+        return JsonResponse({"error": f"marks: {'; '.join(error.messages)}"}, status=400)
+
+    feedback = data.get("feedback", "")
+    if not isinstance(feedback, str):
+        return JsonResponse({"error": "feedback must be a string"}, status=400)
+
+    submission.marks = marks
+    submission.feedback = feedback
+    submission.graded_by = request.teacher
+    submission.graded_at = timezone.now()
+    submission.save(update_fields=["marks", "feedback", "graded_by", "graded_at"])
+    return JsonResponse({
+        "success": True,
+        "message": "Submission graded",
+        "submission": _serialize_assignment_submission(submission),
+    })
+
+
+@approved_teacher_required
+def teacher_assignment_submission_download(request, submission_id):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    submission, error = _assignment_submission_or_error(
+        request.teacher, submission_id
+    )
+    if error:
+        return error
+    return assignment_file_download_response(submission.file)
 
 
 def parse_attendance_course_id(value):
