@@ -8,6 +8,7 @@ const menuItems = [
   { name: "My Courses", icon: "▤" },
   { name: "Attendance", icon: "✓" },
   { name: "Results", icon: "▥" },
+  { name: "Assignments", icon: "▣" },
   { name: "Class Routine", icon: "◷" },
   { name: "Notice Board", icon: "◉" },
 ];
@@ -421,6 +422,137 @@ function StudentNotices({ notices, onRetry }) {
   );
 }
 
+const ASSIGNMENT_FILE_TYPES = ".pdf,.docx,.doc,.jpg,.jpeg,.png";
+const MAX_ASSIGNMENT_FILE_SIZE = 5 * 1024 * 1024;
+
+function formatDateTime(value) {
+  if (!value) return "Unavailable";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function StudentAssignments({ resource, onRetry, onRefresh }) {
+  const [drafts, setDrafts] = useState({});
+  const [submittingId, setSubmittingId] = useState(null);
+  const [downloadingId, setDownloadingId] = useState(null);
+  const [actionMessages, setActionMessages] = useState({});
+  const [actionErrors, setActionErrors] = useState({});
+  const assignments = resource.data?.assignments || [];
+
+  function updateDraft(id, field, value) {
+    setDrafts((current) => ({ ...current, [id]: { ...current[id], [field]: value } }));
+  }
+
+  async function submitAssignment(event, assignment) {
+    event.preventDefault();
+    const draft = drafts[assignment.id] || {};
+    const file = draft.file;
+    const text = draft.text || "";
+    setActionErrors((current) => ({ ...current, [assignment.id]: "" }));
+    setActionMessages((current) => ({ ...current, [assignment.id]: "" }));
+    if (!text.trim() && !file) {
+      setActionErrors((current) => ({ ...current, [assignment.id]: "Enter a response or choose a file to submit." }));
+      return;
+    }
+    if (file) {
+      const allowedType = /\.(pdf|docx?|jpe?g|png)$/i.test(file.name);
+      if (!allowedType) {
+        setActionErrors((current) => ({ ...current, [assignment.id]: "Choose a PDF, DOCX, DOC, JPG, JPEG, or PNG file." }));
+        return;
+      }
+      if (file.size > MAX_ASSIGNMENT_FILE_SIZE) {
+        setActionErrors((current) => ({ ...current, [assignment.id]: "The file must be 5 MB or smaller." }));
+        return;
+      }
+    }
+
+    const body = new FormData();
+    body.append("submission_text", text);
+    if (file) body.append("file", file);
+    setSubmittingId(assignment.id);
+    try {
+      const response = await csrfFetch(`/student/assignments/${assignment.id}/submit/`, { method: "POST", body });
+      let data;
+      try { data = await response.json(); } catch { throw new Error("The server returned an invalid submission response."); }
+      if (!response.ok) throw new Error(data?.error || data?.message || `Submission failed (HTTP ${response.status}).`);
+      setActionMessages((current) => ({ ...current, [assignment.id]: data?.message || "Your assignment was submitted." }));
+      setDrafts((current) => ({ ...current, [assignment.id]: { text: "", file: null } }));
+      onRefresh();
+    } catch (error) {
+      setActionErrors((current) => ({ ...current, [assignment.id]: error instanceof Error ? error.message : "Unable to submit assignment." }));
+    } finally {
+      setSubmittingId(null);
+    }
+  }
+
+  async function downloadSubmission(assignment) {
+    setDownloadingId(assignment.id);
+    setActionErrors((current) => ({ ...current, [assignment.id]: "" }));
+    try {
+      const response = await csrfFetch(assignment.file_download_url);
+      if (!response.ok) {
+        let data;
+        try { data = await response.json(); } catch { data = null; }
+        throw new Error(data?.error || `Download failed (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filename = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+      const name = decodeURIComponent(filename?.[1] || filename?.[2] || `${assignment.title || "assignment"}-submission`);
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (error) {
+      setActionErrors((current) => ({ ...current, [assignment.id]: error instanceof Error ? error.message : "Unable to download your file." }));
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
+  return (
+    <div className="student-content">
+      <PageIntro title="Assignments" description="Review coursework, submit your work, and track feedback." />
+      <ResourceMessage resource={resource} onRetry={onRetry} emptyText={!resource.loading && !resource.error && assignments.length === 0 ? "There are no assignments for your enrolled courses." : ""} />
+      <div className="student-assignment-list">
+        {assignments.map((assignment) => {
+          const draft = drafts[assignment.id] || { text: "", file: null };
+          const isPastDeadline = new Date(assignment.due_date).getTime() < Date.now();
+          const status = assignment.submission_status || "not_submitted";
+          const graded = status === "graded";
+          return (
+            <Panel key={assignment.id} className="student-assignment-card">
+              <div className="student-assignment-heading">
+                <div><span className="student-assignment-course">{displayValue(assignment.course_code)} · {displayValue(assignment.course_title)}</span><h3>{displayValue(assignment.title)}</h3></div>
+                <span className={`student-assignment-status ${status}`}>{status === "not_submitted" ? "Not submitted" : graded ? "Graded" : "Submitted"}</span>
+              </div>
+              <p className="student-assignment-description">{assignment.description || "No additional instructions provided."}</p>
+              <dl className="student-assignment-meta"><div><dt>Deadline</dt><dd>{formatDateTime(assignment.due_date)}</dd></div><div><dt>Total marks</dt><dd>{displayValue(assignment.total_marks)}</dd></div>{assignment.submitted_at && <div><dt>Submitted</dt><dd>{formatDateTime(assignment.submitted_at)}</dd></div>}</dl>
+              {assignment.submission_text && <section className="student-assignment-existing"><h4>Your submitted response</h4><p>{assignment.submission_text}</p></section>}
+              {assignment.has_file && <button type="button" className="student-action-button secondary" onClick={() => downloadSubmission(assignment)} disabled={downloadingId === assignment.id}>{downloadingId === assignment.id ? "Downloading…" : "Download your submitted file"}</button>}
+              {graded && <section className="student-assignment-grade"><strong>Grade: {assignment.marks} / {assignment.total_marks}</strong>{assignment.feedback && <p><b>Feedback:</b> {assignment.feedback}</p>}</section>}
+              {isPastDeadline ? <p className="student-state">The deadline has passed and submissions are closed.</p> : (
+                <form className="student-assignment-form" onSubmit={(event) => submitAssignment(event, assignment)}>
+                  <label>Text response<textarea rows="4" value={draft.text} onChange={(event) => updateDraft(assignment.id, "text", event.target.value)} placeholder="Write your response (optional when attaching a file)" /></label>
+                  <label>Attach a file<input type="file" accept={ASSIGNMENT_FILE_TYPES} onChange={(event) => updateDraft(assignment.id, "file", event.target.files?.[0] || null)} /><small>PDF, DOCX, DOC, JPG, JPEG, or PNG · Maximum 5 MB{assignment.has_file ? " · Leave empty to keep your current file" : ""}</small></label>
+                  {actionErrors[assignment.id] && <p className="student-assignment-error" role="alert">{actionErrors[assignment.id]}</p>}
+                  {actionMessages[assignment.id] && <p className="student-assignment-success" role="status">{actionMessages[assignment.id]}</p>}
+                  <button type="submit" className="student-action-button" disabled={submittingId === assignment.id || isPastDeadline}>{submittingId === assignment.id ? "Submitting…" : status === "not_submitted" ? "Submit assignment" : "Resubmit assignment"}</button>
+                </form>
+              )}
+              {graded && actionErrors[assignment.id] && <p className="student-assignment-error" role="alert">{actionErrors[assignment.id]}</p>}
+            </Panel>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function StudentPanel({ onLogout }) {
   const [activePage, setActivePage] = useState("Dashboard");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -435,6 +567,8 @@ function StudentPanel({ onLogout }) {
   const [attendance, setAttendance] = useState(emptyResource);
   const [results, setResults] = useState(emptyResource);
   const [notices, setNotices] = useState(emptyResource);
+  const [assignments, setAssignments] = useState(emptyResource);
+  const [assignmentRefresh, setAssignmentRefresh] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -483,6 +617,21 @@ function StudentPanel({ onLogout }) {
     return () => controller.abort();
   }, [retry]);
 
+  useEffect(() => {
+    if (!profile) return undefined;
+    const controller = new AbortController();
+    setAssignments((current) => ({ ...current, loading: true, error: "" }));
+    requestStudentApi("/student/assignments/", controller.signal)
+      .then((data) => {
+        if (!Array.isArray(data?.assignments)) throw new Error("Assignments returned an invalid response.");
+        if (!controller.signal.aborted) setAssignments({ data, error: "", loading: false });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setAssignments({ data: null, error: error instanceof Error ? error.message : "Unable to load assignments.", loading: false });
+      });
+    return () => controller.abort();
+  }, [profile, assignmentRefresh]);
+
   async function handleStudentLogout() {
     if (logoutLoading) return;
     setLogoutLoading(true);
@@ -517,6 +666,7 @@ function StudentPanel({ onLogout }) {
     setAttendance(emptyResource);
     setResults(emptyResource);
     setNotices(emptyResource);
+    setAssignments(emptyResource);
     setRetry((count) => count + 1);
   };
   const displayName = profile?.name || "Student";
@@ -573,6 +723,7 @@ function StudentPanel({ onLogout }) {
         {activePage === "Results" && <StudentResults results={results} onRetry={triggerRetry} />}
         {activePage === "Class Routine" && <StudentRoutine courses={courses} onRetry={triggerRetry} />}
         {activePage === "Notice Board" && <StudentNotices notices={notices} onRetry={triggerRetry} />}
+        {activePage === "Assignments" && <StudentAssignments resource={assignments} onRetry={() => setAssignmentRefresh((count) => count + 1)} onRefresh={() => setAssignmentRefresh((count) => count + 1)} />}
       </main>
     </div>
   );
