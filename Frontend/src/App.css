@@ -210,6 +210,17 @@ button {
   line-height: 1.5;
 }
 
+.login-message {
+  margin: -12px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  color: #1d4ed8;
+  background: #eff6ff;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .blue .demo-box {
   color: #175bff;
   background: #eff6ff;

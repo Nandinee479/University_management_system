@@ -1730,8 +1730,17 @@ def pending_teachers(request):
 
         teacher_list.append(teacher_data)
 
+    teacher_request_counts = UserProfile.objects.filter(
+        role="teacher"
+    ).aggregate(
+        total_approved=Count("id", filter=Q(status="approved")),
+        total_rejected=Count("id", filter=Q(status="rejected")),
+        total_requests=Count("id"),
+    )
+
     return JsonResponse({
         "total_pending": len(teacher_list),
+        **teacher_request_counts,
         "teachers": teacher_list
     })
 

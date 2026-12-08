@@ -83,7 +83,9 @@ function LoginPage({ onLogin }) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const [error, setError] = useState("");
+  const [loginMessage, setLoginMessage] = useState("");
   const [isRegistering, setIsRegistering] = useState(false);
 
   const currentRole = roles[role];
@@ -94,17 +96,19 @@ function LoginPage({ onLogin }) {
     setPassword("");
     setShowPassword(false);
     setError("");
+    setLoginMessage("");
     setIsRegistering(false);
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
 
-    if (isLoading) {
+    if (isLoading || isRedirecting) {
       return;
     }
 
     setError("");
+    setLoginMessage("");
     setIsLoading(true);
 
     try {
@@ -141,6 +145,15 @@ function LoginPage({ onLogin }) {
         return;
       }
 
+      const selectedRole = role.toLowerCase();
+      if (selectedRole !== data.role) {
+        const roleName = data.role.charAt(0).toUpperCase() + data.role.slice(1);
+        setLoginMessage(`This account is registered as ${roleName}. Opening the ${roleName} panel…`);
+        setIsRedirecting(true);
+        window.setTimeout(() => onLogin(data.role), 1200);
+        return;
+      }
+
       onLogin(data.role);
     } catch {
       setError("Unable to connect to the server. Please try again.");
@@ -150,7 +163,7 @@ function LoginPage({ onLogin }) {
   };
 
   if (isRegistering) {
-    return <StudentRegistration onBack={() => setIsRegistering(false)} />;
+    return <StudentRegistration initialAccountType={role === "Teacher" ? "teacher" : "student"} onBack={() => setIsRegistering(false)} />;
   }
 
   return (
@@ -195,7 +208,7 @@ function LoginPage({ onLogin }) {
                 className={`role-tab ${role === item ? "active" : ""}`}
                 onClick={() => selectRole(item)}
                 type="button"
-                disabled={isLoading}
+                disabled={isLoading || isRedirecting}
               >
                 <span className="role-icon">
                   {item === "Admin" ? "⌂" : item === "Teacher" ? "♧" : "♙"}
@@ -223,6 +236,7 @@ function LoginPage({ onLogin }) {
                 {error}
               </p>
             )}
+            {loginMessage && <p className="login-message" role="status">{loginMessage}</p>}
 
             <form onSubmit={handleLogin}>
               <div className="form-group">
@@ -237,7 +251,7 @@ function LoginPage({ onLogin }) {
                     setError("");
                   }}
                   required
-                  disabled={isLoading}
+                  disabled={isLoading || isRedirecting}
                 />
               </div>
 
@@ -254,13 +268,13 @@ function LoginPage({ onLogin }) {
                       setError("");
                     }}
                     required
-                    disabled={isLoading}
+                    disabled={isLoading || isRedirecting}
                   />
                   <button
                     type="button"
                     className="password-toggle"
                     onClick={() => setShowPassword(!showPassword)}
-                    disabled={isLoading}
+                    disabled={isLoading || isRedirecting}
                   >
                     {showPassword ? "◉" : "◎"}
                   </button>
@@ -270,26 +284,20 @@ function LoginPage({ onLogin }) {
               <button
                 type="submit"
                 className="login-button"
-                disabled={isLoading}
+                disabled={isLoading || isRedirecting}
               >
-                {isLoading ? "Signing in..." : `Sign in as ${role}`}
+                {isRedirecting ? "Opening your panel…" : isLoading ? "Signing in..." : `Sign in as ${role}`}
               </button>
             </form>
 
-            <div className="signup-section">
-              {role !== "Student" && (
-                <>
-                  <p>New student or faculty member?</p>
-                  <button type="button" className="signup-link" onClick={() => alert("Registration page coming soon!")}>
-                    Create an account <span>›</span>
-                  </button>
-                </>
-              )}
-              <p>{role === "Student" ? "New student?" : "Have a university Student ID?"}</p>
-              <button type="button" className="signup-link" onClick={() => setIsRegistering(true)}>
-                Create Student Account <span>›</span>
-              </button>
-            </div>
+            {role !== "Admin" && (
+              <div className="signup-section">
+                <p>{role === "Student" ? "New student?" : "New faculty member?"}</p>
+                <button type="button" className="signup-link" onClick={() => setIsRegistering(true)}>
+                  {role === "Student" ? "Create Student Account" : "Teacher/Faculty Registration"} <span>›</span>
+                </button>
+              </div>
+            )}
 
             <div className="login-footer">
               UniManage University System

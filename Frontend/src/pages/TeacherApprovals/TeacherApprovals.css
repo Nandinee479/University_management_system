@@ -89,14 +89,14 @@
 
 .approval-stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 }
 
 .approval-stat-card {
   background: #ffffff;
   border: 1px solid #e8edf4;
-  border-radius: 18px;
+  border-radius: 12px;
   min-height: 110px;
   padding: 24px;
   display: flex;
@@ -149,6 +149,8 @@
   margin: 0;
   color: #7185a3;
 }
+
+.approval-stat-content { min-width: 0; }
 
 /* ================================
    FILTERS
@@ -263,10 +265,20 @@
 
 .approval-table {
   width: 100%;
-  min-width: 1000px;
+  min-width: 1230px;
   border-collapse: collapse;
   table-layout: fixed;
 }
+
+.approval-table th,
+.approval-table td { box-sizing: border-box; }
+
+.approval-col-applicant { width: 24%; }
+.approval-col-department { width: 16%; }
+.approval-col-credentials { width: 19%; }
+.approval-col-date { width: 11%; }
+.approval-col-status { width: 11%; }
+.approval-col-actions { width: 19%; }
 
 .approval-table thead {
   background: #f7f9fc;
@@ -293,37 +305,9 @@
   border-bottom: none;
 }
 
-/* Column width */
-
 .approval-table th:nth-child(1),
 .approval-table td:nth-child(1) {
-  width: 29%;
   padding-left: 26px;
-}
-
-.approval-table th:nth-child(2),
-.approval-table td:nth-child(2) {
-  width: 10%;
-}
-
-.approval-table th:nth-child(3),
-.approval-table td:nth-child(3) {
-  width: 15%;
-}
-
-.approval-table th:nth-child(4),
-.approval-table td:nth-child(4) {
-  width: 12%;
-}
-
-.approval-table th:nth-child(5),
-.approval-table td:nth-child(5) {
-  width: 10%;
-}
-
-.approval-table th:nth-child(6),
-.approval-table td:nth-child(6) {
-  width: 24%;
 }
 
 /* ================================
@@ -428,6 +412,9 @@
   margin-top: 3px;
 }
 
+.approval-table td { overflow-wrap: anywhere; }
+.approval-date { white-space: nowrap; }
+
 /* ================================
    DATE
 ================================ */
@@ -478,7 +465,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .review-btn,
@@ -711,14 +698,9 @@
    RESPONSIVE
 ================================ */
 
-@media (max-width: 1100px) {
-  .approval-table-wrapper {
-    overflow-x: auto;
-  }
-
-  .approval-table {
-    min-width: 1050px;
-  }
+@media (max-width: 1300px) {
+  .approval-table-wrapper { overflow-x: auto; }
+  .approval-table { min-width: 1230px; }
 }
 
 @media (max-width: 800px) {

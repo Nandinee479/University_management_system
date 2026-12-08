@@ -77,8 +77,8 @@ function GenderField({ value, onChange, disabled }) {
   );
 }
 
-export default function StudentRegistration({ onBack }) {
-  const [accountType, setAccountType] = useState("student");
+export default function StudentRegistration({ onBack, initialAccountType = "student" }) {
+  const [accountType, setAccountType] = useState(initialAccountType);
   const [form, setForm] = useState(initialForm);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);

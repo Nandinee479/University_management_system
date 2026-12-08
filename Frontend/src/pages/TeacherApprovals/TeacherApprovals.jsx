@@ -25,6 +25,7 @@ function displayValue(value) {
 function TeacherApprovals() {
   const [applications, setApplications] = useState([]);
   const [totalPending, setTotalPending] = useState(null);
+  const [approvalCounts, setApprovalCounts] = useState(null);
   const [search, setSearch] = useState("");
   const [department, setDepartment] = useState("All departments");
   const [statusFilter, setStatusFilter] = useState("Pending review");
@@ -73,10 +74,16 @@ function TeacherApprovals() {
             ? data.total_pending
             : data.teachers.length
         );
+        setApprovalCounts({
+          approved: Number.isInteger(data.total_approved) ? data.total_approved : null,
+          rejected: Number.isInteger(data.total_rejected) ? data.total_rejected : null,
+          total: Number.isInteger(data.total_requests) ? data.total_requests : null,
+        });
       } catch (error) {
         if (error.name !== "AbortError") {
           setApplications([]);
           setTotalPending(null);
+          setApprovalCounts(null);
           setLoadError(error.message || "Unable to load pending teachers.");
         }
       } finally {
@@ -179,6 +186,7 @@ function TeacherApprovals() {
   }
 
   const pendingCount = totalPending ?? applications.length;
+  const statValue = (value) => isLoading || loadError || value === null ? "—" : value;
 
   return (
     <div className="teacher-approvals-page">
@@ -243,8 +251,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>{isLoading || loadError ? "—" : pendingCount}</h2>
-            <p>Pending Review</p>
+            <h2>{statValue(totalPending ?? (isLoading ? null : applications.length))}</h2>
+            <p>Pending</p>
           </div>
         </div>
 
@@ -254,8 +262,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>—</h2>
-            <p>Approved count unavailable</p>
+            <h2>{statValue(approvalCounts?.approved ?? null)}</h2>
+            <p>Approved</p>
           </div>
         </div>
 
@@ -265,8 +273,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>—</h2>
-            <p>Rejected count unavailable</p>
+            <h2>{statValue(approvalCounts?.rejected ?? null)}</h2>
+            <p>Rejected</p>
           </div>
         </div>
 
@@ -276,8 +284,8 @@ function TeacherApprovals() {
           </div>
 
           <div className="approval-stat-content">
-            <h2>—</h2>
-            <p>Total requests unavailable</p>
+            <h2>{statValue(approvalCounts?.total ?? null)}</h2>
+            <p>Total requests</p>
           </div>
         </div>
 
@@ -346,6 +354,14 @@ function TeacherApprovals() {
 
         <div className="approval-table-wrapper">
           <table className="approval-table">
+            <colgroup>
+              <col className="approval-col-applicant" />
+              <col className="approval-col-department" />
+              <col className="approval-col-credentials" />
+              <col className="approval-col-date" />
+              <col className="approval-col-status" />
+              <col className="approval-col-actions" />
+            </colgroup>
 
             <thead>
               <tr>

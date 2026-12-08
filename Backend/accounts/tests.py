@@ -649,6 +649,9 @@ class RegistrationApiTests(TestCase):
         response = admin_client.get("/admin/pending-teachers/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["total_pending"], 2)
+        self.assertEqual(response.json()["total_approved"], 0)
+        self.assertEqual(response.json()["total_rejected"], 0)
+        self.assertEqual(response.json()["total_requests"], 2)
         teachers = {
             teacher["username"]: teacher
             for teacher in response.json()["teachers"]
@@ -681,7 +684,13 @@ class RegistrationApiTests(TestCase):
 
         response = admin_client.get("/admin/pending-teachers/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"total_pending": 0, "teachers": []})
+        self.assertEqual(response.json(), {
+            "total_pending": 0,
+            "total_approved": 1,
+            "total_rejected": 1,
+            "total_requests": 2,
+            "teachers": [],
+        })
 
     def test_teacher_approval_endpoints_reject_non_admin_users(self):
         registration = self.post_registration(self.teacher_payload())
