@@ -1,0 +1,18 @@
+ Backend/accounts/migrations/0018_exam.py           |   29 [32m+[m
+ Backend/accounts/models.py                         |   35 [32m+[m
+ Backend/accounts/teacher_views.py                  |   26 [32m+[m
+ Backend/accounts/test_csrf_enforcement.py          |    4 [32m+[m
+ Backend/accounts/test_development_urls.py          |   86 [32m+[m[31m-[m
+ Backend/accounts/tests.py                          |  386 [32m++++++[m
+ Backend/accounts/urls.py                           |   46 [32m+[m[31m-[m
+ Backend/accounts/views.py                          | 1412 [32m+++++[m[31m---------------[m
+ Frontend/src/App.jsx                               |    6 [32m+[m
+ Frontend/src/pages/AdminExams/AdminExams.css       |  370 [32m+++++[m
+ Frontend/src/pages/AdminExams/AdminExams.jsx       |  310 [32m+++++[m
+ Frontend/src/pages/StudentPanel/StudentPanel.css   |   59 [32m+[m
+ Frontend/src/pages/StudentPanel/StudentPanel.jsx   |   64 [32m+[m
+ .../src/pages/TeacherCourses/TeacherCourses.jsx    |   84 [32m+[m[31m-[m
+ Frontend/src/pages/TeacherExams/TeacherExams.css   |  134 [32m++[m
+ Frontend/src/pages/TeacherExams/TeacherExams.jsx   |  120 [32m++[m
+ Frontend/src/pages/TeacherPanel.css                |   20 [32m+[m[31m-[m
+ 17 files changed, 2021 insertions(+), 1170 deletions(-)
