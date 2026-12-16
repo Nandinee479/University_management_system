@@ -43,6 +43,10 @@ ADMIN_UNSAFE_ENDPOINTS = [
     ("POST", "/admin/schedules/create/"),
     ("PUT", "/admin/schedules/999999/update/"),
     ("DELETE", "/admin/schedules/999999/delete/"),
+    ("POST", "/admin/exams/create/"),
+    ("PUT", "/admin/exams/999999/update/"),
+    ("POST", "/admin/exams/999999/publish/"),
+    ("POST", "/admin/exams/999999/cancel/"),
     ("POST", "/admin/results/999999/publish/"),
     ("POST", "/admin/results/999999/reject/"),
 ]

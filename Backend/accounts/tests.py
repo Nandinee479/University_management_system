@@ -4,6 +4,7 @@ from datetime import date, time, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
@@ -18,6 +19,7 @@ from .models import (
     Course,
     Department,
     Enrollment,
+    Exam,
     Notice,
     Result,
     Student,
@@ -4111,6 +4113,390 @@ class StudentAssignmentApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+
+
+class ExamModelTests(TestCase):
+    def setUp(self):
+        department = Department.objects.create(
+            name="Exam Department",
+            code="EXM",
+        )
+        self.course = Course.objects.create(
+            course_code="EXM101",
+            title="Exam Course",
+            credits=3,
+            semester=1,
+            department=department,
+            instructor_name="Exam Instructor",
+        )
+
+    def test_valid_exam_creation(self):
+        exam = Exam(
+            course=self.course,
+            title="Midterm",
+            exam_date=date(2026, 12, 15),
+            start_time=time(9, 0),
+            end_time=time(11, 0),
+            room="Room 101",
+        )
+        exam.full_clean()
+        exam.save()
+
+        self.assertEqual(self.course.exams.get(), exam)
+        self.assertIsNotNone(exam.created_at)
+        self.assertIsNotNone(exam.updated_at)
+
+    def test_invalid_time_range_fails_model_validation(self):
+        exam = Exam(
+            course=self.course,
+            title="Invalid Exam",
+            exam_date=date(2026, 12, 15),
+            start_time=time(11, 0),
+            end_time=time(9, 0),
+            room="Room 101",
+        )
+
+        with self.assertRaises(ValidationError) as error:
+            exam.full_clean()
+
+        self.assertIn("end_time", error.exception.message_dict)
+
+    def test_status_defaults_to_draft(self):
+        exam = Exam.objects.create(
+            course=self.course,
+            title="Final",
+            exam_date=date(2026, 12, 20),
+            start_time=time(9, 0),
+            end_time=time(12, 0),
+            room="Room 102",
+        )
+
+        self.assertEqual(exam.status, "draft")
+
+
+class AdminExamApiTests(TestCase):
+    def setUp(self):
+        self.admin = self.make_user("exam-admin", "admin")
+        self.teacher_user = self.make_user("exam-teacher", "teacher")
+        self.student_user = self.make_user("exam-student", "student")
+        self.client.force_login(self.admin)
+        self.department = Department.objects.create(name="Exam API Dept", code="EAPI")
+        self.teacher = Teacher.objects.create(
+            user=self.teacher_user,
+            full_name="Exam API Teacher",
+            email="exam-api-teacher@example.com",
+            phone="555-1000",
+            gender="other",
+            department="EAPI",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.other_teacher_user = self.make_user("exam-teacher-other", "teacher")
+        self.other_teacher = Teacher.objects.create(
+            user=self.other_teacher_user,
+            full_name="Other Exam Teacher",
+            email="exam-api-other@example.com",
+            phone="555-1001",
+            gender="other",
+            department="EAPI",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+        self.course = self.make_course("EAPI101", self.teacher)
+        self.same_teacher_course = self.make_course("EAPI102", self.teacher)
+        self.other_course = self.make_course("EAPI201", self.other_teacher)
+
+    def make_user(self, username, role):
+        user = User.objects.create_user(username=username, password="test-password")
+        UserProfile.objects.create(user=user, role=role, status="approved")
+        return user
+
+    def make_course(self, course_code, teacher):
+        return Course.objects.create(
+            course_code=course_code,
+            title=f"{course_code} Course",
+            credits=3,
+            semester=1,
+            department=self.department,
+            instructor_name=teacher.full_name,
+            assigned_teacher=teacher,
+        )
+
+    def payload(self, course=None, **overrides):
+        data = {
+            "course_id": (course or self.course).id,
+            "title": "Midterm",
+            "exam_date": "2026-12-20",
+            "start_time": "09:00",
+            "end_time": "10:00",
+            "room": "E101",
+        }
+        data.update(overrides)
+        return data
+
+    def create_exam(self, course=None, **overrides):
+        response = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(course, **overrides)),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()["exam"]
+
+    def test_admin_only_permission_and_anonymous_access(self):
+        self.client.logout()
+        self.assertEqual(self.client.get("/admin/exams/").status_code, 401)
+        self.client.force_login(self.teacher_user)
+        self.assertEqual(self.client.get("/admin/exams/").status_code, 403)
+        self.client.force_login(self.student_user)
+        self.assertEqual(self.client.get("/admin/exams/").status_code, 403)
+
+    def test_admin_can_create_list_update_publish_and_cancel(self):
+        created = self.create_exam()
+        self.assertEqual(created["course_code"], self.course.course_code)
+        self.assertEqual(created["teacher_name"], self.teacher.full_name)
+        self.assertNotIn("email", created)
+
+        listed = self.client.get("/admin/exams/").json()
+        self.assertEqual(listed["total_exams"], 1)
+        self.assertEqual(listed["exams"][0]["id"], created["id"])
+
+        updated_payload = {"title": "Updated Midterm", "room": "E102"}
+        updated = self.client.put(
+            f"/admin/exams/{created['id']}/update/",
+            data=json.dumps(updated_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.json()["exam"]["title"], "Updated Midterm")
+        self.assertEqual(updated.json()["exam"]["room"], "E102")
+
+        published = self.client.post(f"/admin/exams/{created['id']}/publish/")
+        self.assertEqual(published.status_code, 200)
+        self.assertEqual(published.json()["exam"]["status"], "published")
+        cancelled = self.client.post(f"/admin/exams/{created['id']}/cancel/")
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(cancelled.json()["exam"]["status"], "cancelled")
+
+    def test_missing_invalid_course_and_invalid_time_are_rejected(self):
+        missing_course = self.payload()
+        del missing_course["course_id"]
+        response = self.client.post(
+            "/admin/exams/create/", data=json.dumps(missing_course),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["field"], "course_id")
+
+        invalid_course = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(course_id=999999)),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid_course.status_code, 404)
+
+        invalid_time = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(start_time="10:00", end_time="10:00")),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid_time.status_code, 400)
+        self.assertEqual(invalid_time.json()["field"], "end_time")
+
+    def test_same_room_overlap_is_rejected_and_back_to_back_is_allowed(self):
+        self.create_exam()
+        same_room = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(self.other_course, start_time="09:30", end_time="10:30")),
+            content_type="application/json",
+        )
+        self.assertEqual(same_room.status_code, 409)
+        self.assertEqual(same_room.json()["conflict"], "room")
+
+        back_to_back = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(self.other_course, start_time="10:00", end_time="11:00")),
+            content_type="application/json",
+        )
+        self.assertEqual(back_to_back.status_code, 201, back_to_back.content)
+
+    def test_same_teacher_overlap_is_rejected(self):
+        self.create_exam()
+        response = self.client.post(
+            "/admin/exams/create/",
+            data=json.dumps(self.payload(self.same_teacher_course, room="E202", start_time="09:30", end_time="10:30")),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["conflict"], "teacher")
+
+    def test_update_excludes_current_exam_from_conflict_check(self):
+        exam = self.create_exam()
+        response = self.client.put(
+            f"/admin/exams/{exam['id']}/update/",
+            data=json.dumps({"title": "Retitled"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_cancelled_exam_cannot_be_published(self):
+        exam = self.create_exam()
+        self.client.post(f"/admin/exams/{exam['id']}/cancel/")
+        response = self.client.post(f"/admin/exams/{exam['id']}/publish/")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            Exam.objects.get(pk=exam["id"]).status,
+            "cancelled",
+        )
+
+
+class ExamReadApiTests(TestCase):
+    def setUp(self):
+        self.department = Department.objects.create(name="Read Exam Dept", code="REX")
+        self.teacher_user = self.make_user("read-exam-teacher", "teacher")
+        self.teacher = self.make_teacher(self.teacher_user, "Read Exam Teacher", "T-REX-1")
+        self.other_teacher_user = self.make_user("read-exam-other-teacher", "teacher")
+        self.other_teacher = self.make_teacher(
+            self.other_teacher_user, "Other Read Teacher", "T-REX-2"
+        )
+        self.student_user = self.make_user("read-exam-student", "student")
+        self.student = self.make_student(self.student_user, "REX-S-1")
+        self.other_student_user = self.make_user("read-exam-other-student", "student")
+        self.other_student = self.make_student(self.other_student_user, "REX-S-2")
+        self.course = self.make_course("REX101", self.teacher)
+        self.other_course = self.make_course("REX201", self.other_teacher)
+        Enrollment.objects.create(student=self.student, course=self.course)
+        Enrollment.objects.create(student=self.other_student, course=self.other_course)
+        self.teacher_client = Client()
+        self.teacher_client.force_login(self.teacher_user)
+        self.student_client = Client()
+        self.student_client.force_login(self.student_user)
+
+    def make_user(self, username, role, status="approved"):
+        user = User.objects.create_user(username=username, password="test-password")
+        UserProfile.objects.create(user=user, role=role, status=status)
+        return user
+
+    def make_teacher(self, user, name, employee_id):
+        return Teacher.objects.create(
+            user=user,
+            full_name=name,
+            email=f"{user.username}@example.com",
+            phone="555-1100",
+            gender="other",
+            employee_id=employee_id,
+            department="REX",
+            designation="Lecturer",
+            qualification="MSc",
+        )
+
+    def make_student(self, user, student_id, profile_status="approved"):
+        student = Student.objects.create(
+            name=f"Student {student_id}", student_id=student_id, department="REX"
+        )
+        user.userprofile.student = student
+        user.userprofile.status = profile_status
+        user.userprofile.save(update_fields=("student", "status"))
+        return student
+
+    def make_course(self, code, teacher):
+        return Course.objects.create(
+            course_code=code,
+            title=f"{code} Course",
+            credits=3,
+            semester=1,
+            department=self.department,
+            instructor_name=teacher.full_name,
+            assigned_teacher=teacher,
+        )
+
+    def make_exam(self, course, status="draft", title="Midterm"):
+        return Exam.objects.create(
+            course=course,
+            title=title,
+            exam_date=date(2026, 12, 20),
+            start_time=time(9, 0),
+            end_time=time(10, 0),
+            room="R-EXAM-1",
+            status=status,
+        )
+
+    def test_approved_teacher_sees_all_statuses_for_assigned_courses_only(self):
+        own = [
+            self.make_exam(self.course, "draft", "Draft Exam"),
+            self.make_exam(self.course, "published", "Published Exam"),
+            self.make_exam(self.course, "cancelled", "Cancelled Exam"),
+        ]
+        self.make_exam(self.other_course, "published", "Other Course Exam")
+
+        response = self.teacher_client.get("/teacher/exams/?teacher_id=999999")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_exams"], 3)
+        self.assertEqual({exam["id"] for exam in body["exams"]}, {exam.id for exam in own})
+        self.assertEqual(
+            {exam["status"] for exam in body["exams"]},
+            {"draft", "published", "cancelled"},
+        )
+        self.assertEqual(body["exams"][0]["course_name"], self.course.title)
+
+    def test_teacher_cannot_see_another_teachers_course_exams(self):
+        other_exam = self.make_exam(self.other_course, "published")
+        self.make_exam(self.course, "draft")
+
+        response = self.teacher_client.get("/teacher/exams/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(other_exam.id, {exam["id"] for exam in response.json()["exams"]})
+
+    def test_unapproved_teacher_is_denied(self):
+        pending_user = self.make_user("read-exam-pending-teacher", "teacher", "pending")
+        self.make_teacher(pending_user, "Pending Teacher", "T-REX-3")
+        client = Client()
+        client.force_login(pending_user)
+
+        self.assertEqual(client.get("/teacher/exams/").status_code, 403)
+
+    def test_approved_student_sees_published_exams_only_for_enrolled_courses(self):
+        published = self.make_exam(self.course, "published", "Published Exam")
+        self.make_exam(self.course, "draft", "Draft Exam")
+        self.make_exam(self.course, "cancelled", "Cancelled Exam")
+        self.make_exam(self.other_course, "published", "Unenrolled Course Exam")
+
+        response = self.student_client.get("/student/exams/?student_id=REX-S-2")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total_exams"], 1)
+        self.assertEqual(body["exams"][0]["id"], published.id)
+        self.assertNotIn("status", body["exams"][0])
+        self.assertEqual(body["exams"][0]["course_name"], self.course.title)
+
+    def test_student_cannot_see_another_students_course_exams_unless_enrolled(self):
+        other_exam = self.make_exam(self.other_course, "published")
+
+        response = self.student_client.get("/student/exams/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(other_exam.id, {exam["id"] for exam in response.json()["exams"]})
+
+    def test_unapproved_student_is_denied(self):
+        pending_user = self.make_user("read-exam-pending-student", "student", "pending")
+        self.make_student(pending_user, "REX-S-P", profile_status="pending")
+        client = Client()
+        client.force_login(pending_user)
+
+        self.assertEqual(client.get("/student/exams/").status_code, 403)
+
+    def test_anonymous_users_are_denied(self):
+        client = Client()
+        self.assertEqual(client.get("/teacher/exams/").status_code, 401)
+        self.assertEqual(client.get("/student/exams/").status_code, 401)
+
+    def test_both_exam_endpoints_are_get_only(self):
+        self.assertEqual(self.teacher_client.post("/teacher/exams/").status_code, 405)
+        self.assertEqual(self.student_client.post("/student/exams/").status_code, 405)
 
 
 class AssignmentModelTests(TestCase):

@@ -20,6 +20,7 @@ from .models import (
     Course,
     Department,
     Enrollment,
+    Exam,
     Notice,
     Result,
     Student,
@@ -530,6 +531,31 @@ def student_results(request):
 
 
 @approved_student_required
+def student_exams(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    exams = Exam.objects.filter(
+        course__enrollments__student=request.student,
+        status="published",
+    ).select_related("course").order_by("exam_date", "start_time", "id")
+    data = [
+        {
+            "id": exam.id,
+            "course_id": exam.course_id,
+            "course_code": exam.course.course_code,
+            "course_name": exam.course.title,
+            "title": exam.title,
+            "exam_date": exam.exam_date.isoformat(),
+            "start_time": exam.start_time.strftime("%H:%M"),
+            "end_time": exam.end_time.strftime("%H:%M"),
+            "room": exam.room,
+        }
+        for exam in exams
+    ]
+    return JsonResponse({"success": True, "total_exams": len(data), "exams": data})
+
+
+@approved_student_required
 def student_assignments(request):
     if request.method != "GET":
         return JsonResponse({"error": "Only GET method is allowed"}, status=405)
@@ -888,6 +914,291 @@ def admin_result_reject(request, result_id):
     )
 
 
+def _exam_error(message, status=400, field=None, conflict=None, exam_id=None):
+    payload = {"success": False, "error": message}
+    if field:
+        payload["field"] = field
+    if conflict:
+        payload["conflict"] = conflict
+    if exam_id is not None:
+        payload["conflicting_exam_id"] = exam_id
+    return JsonResponse(payload, status=status)
+
+
+def _parse_exam_json(request):
+    try:
+        data = json.loads(request.body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, _exam_error("Invalid JSON data")
+    if not isinstance(data, dict):
+        return None, _exam_error("JSON body must be an object")
+
+    allowed_fields = {
+        "course", "course_id", "title", "exam_date", "start_time", "end_time", "room",
+    }
+    unknown = sorted(set(data) - allowed_fields)
+    if unknown:
+        return None, _exam_error(
+            f"Unsupported exam field: {unknown[0]}", field=unknown[0]
+        )
+    if "course" in data and "course_id" in data:
+        return None, _exam_error(
+            "Provide either course or course_id, not both", field="course_id"
+        )
+    return data, None
+
+
+def _exam_course_id(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _parse_exam_date(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.isoformat() == value.strip() else None
+
+
+def _parse_exam_time(value):
+    if isinstance(value, time):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = parse_time(value.strip())
+    else:
+        parsed = None
+    return parsed if parsed is not None and parsed.tzinfo is None else None
+
+
+def _validate_exam_data(data, exam=None):
+    fields = ("title", "exam_date", "start_time", "end_time", "room")
+    if exam is None:
+        for field in fields:
+            if field not in data:
+                return None, _exam_error(f"{field} is required", field=field)
+        if "course_id" not in data and "course" not in data:
+            return None, _exam_error("course_id is required", field="course_id")
+    elif not data:
+        return None, _exam_error("Provide at least one exam field")
+
+    values = {}
+    course_key = "course_id" if "course_id" in data else "course"
+    if course_key in data or exam is None:
+        raw_course_id = data.get(course_key)
+        course_id = _exam_course_id(raw_course_id)
+        if course_id is None:
+            return None, _exam_error(
+                "course_id must be a positive integer", field="course_id"
+            )
+        try:
+            values["course"] = Course.objects.select_related(
+                "assigned_teacher"
+            ).get(pk=course_id)
+        except Course.DoesNotExist:
+            return None, _exam_error("Course not found", status=404, field="course_id")
+    else:
+        values["course"] = exam.course
+
+    values["title"] = data.get("title", exam.title if exam else None)
+    if not isinstance(values["title"], str) or not values["title"].strip():
+        return None, _exam_error("title is required and cannot be empty", field="title")
+    values["title"] = values["title"].strip()
+    if len(values["title"]) > 100:
+        return None, _exam_error("title must be 100 characters or fewer", field="title")
+
+    values["exam_date"] = _parse_exam_date(
+        data.get("exam_date", exam.exam_date if exam else None)
+    )
+    if values["exam_date"] is None:
+        return None, _exam_error("exam_date must use YYYY-MM-DD format", field="exam_date")
+
+    for field in ("start_time", "end_time"):
+        values[field] = _parse_exam_time(data.get(field, getattr(exam, field) if exam else None))
+        if values[field] is None:
+            return None, _exam_error(
+                f"{field} must be a valid time in HH:MM or HH:MM:SS format", field=field
+            )
+
+    values["room"] = data.get("room", exam.room if exam else None)
+    if not isinstance(values["room"], str) or not values["room"].strip():
+        return None, _exam_error("room is required and cannot be empty", field="room")
+    values["room"] = values["room"].strip()
+    if len(values["room"]) > 100:
+        return None, _exam_error("room must be 100 characters or fewer", field="room")
+    return values, None
+
+
+def _exam_conflict_error(exam, exclude_exam_id=None):
+    conflicts = Exam.objects.filter(
+        exam_date=exam.exam_date,
+        start_time__lt=exam.end_time,
+        end_time__gt=exam.start_time,
+    ).exclude(status="cancelled")
+    if exclude_exam_id is not None:
+        conflicts = conflicts.exclude(pk=exclude_exam_id)
+
+    conflict = conflicts.filter(room__iexact=exam.room).order_by("start_time", "id").first()
+    if conflict:
+        return _exam_error(
+            "Another exam is scheduled in this room at an overlapping time",
+            status=409, field="room", conflict="room", exam_id=conflict.id,
+        )
+
+    teacher_id = exam.course.assigned_teacher_id
+    if teacher_id is not None:
+        conflict = conflicts.filter(
+            course__assigned_teacher_id=teacher_id
+        ).order_by("start_time", "id").first()
+        if conflict:
+            return _exam_error(
+                "Another exam for this assigned Teacher overlaps",
+                status=409, field="teacher", conflict="teacher", exam_id=conflict.id,
+            )
+    return None
+
+
+def _serialize_admin_exam(exam):
+    teacher = exam.course.assigned_teacher
+    return {
+        "id": exam.id,
+        "course_id": exam.course_id,
+        "course_code": exam.course.course_code,
+        "course_title": exam.course.title,
+        "teacher_id": teacher.id if teacher else None,
+        "teacher_name": teacher.full_name if teacher else None,
+        "title": exam.title,
+        "exam_date": exam.exam_date.isoformat(),
+        "start_time": exam.start_time.strftime("%H:%M"),
+        "end_time": exam.end_time.strftime("%H:%M"),
+        "room": exam.room,
+        "status": exam.status,
+    }
+
+
+@role_required("admin")
+@ensure_csrf_cookie
+def admin_exams(request):
+    if request.method != "GET":
+        return _exam_error("Only GET method is allowed", status=405)
+    exams = Exam.objects.select_related("course", "course__assigned_teacher").order_by(
+        "exam_date", "start_time", "id"
+    )
+    serialized = [_serialize_admin_exam(exam) for exam in exams]
+    return JsonResponse({"success": True, "total_exams": len(serialized), "exams": serialized})
+
+
+@role_required("admin")
+def admin_exam_create(request):
+    if request.method != "POST":
+        return _exam_error("Only POST method is allowed", status=405)
+    data, error = _parse_exam_json(request)
+    if error:
+        return error
+    values, error = _validate_exam_data(data)
+    if error:
+        return error
+    exam = Exam(course=values["course"])
+    for field in ("title", "exam_date", "start_time", "end_time", "room"):
+        setattr(exam, field, values[field])
+    try:
+        exam.full_clean()
+    except ValidationError as validation_error:
+        field = next(iter(validation_error.message_dict), "exam")
+        return _exam_error(
+            "; ".join(validation_error.messages), field=field
+        )
+    error = _exam_conflict_error(exam)
+    if error:
+        return error
+    exam.save()
+    exam = Exam.objects.select_related("course", "course__assigned_teacher").get(pk=exam.pk)
+    return JsonResponse({
+        "success": True,
+        "message": "Exam created successfully",
+        "exam": _serialize_admin_exam(exam),
+    }, status=201)
+
+
+@role_required("admin")
+def admin_exam_update(request, exam_id):
+    if request.method != "PUT":
+        return _exam_error("Only PUT method is allowed", status=405)
+    data, error = _parse_exam_json(request)
+    if error:
+        return error
+    try:
+        exam = Exam.objects.select_related("course", "course__assigned_teacher").get(pk=exam_id)
+    except Exam.DoesNotExist:
+        return _exam_error("Exam not found", status=404)
+    values, error = _validate_exam_data(data, exam)
+    if error:
+        return error
+    exam.course = values["course"]
+    for field in ("title", "exam_date", "start_time", "end_time", "room"):
+        setattr(exam, field, values[field])
+    try:
+        exam.full_clean()
+    except ValidationError as validation_error:
+        field = next(iter(validation_error.message_dict), "exam")
+        return _exam_error("; ".join(validation_error.messages), field=field)
+    error = _exam_conflict_error(exam, exclude_exam_id=exam.id)
+    if error:
+        return error
+    exam.save()
+    exam = Exam.objects.select_related("course", "course__assigned_teacher").get(pk=exam.pk)
+    return JsonResponse({
+        "success": True,
+        "message": "Exam updated successfully",
+        "exam": _serialize_admin_exam(exam),
+    })
+
+
+@role_required("admin")
+def admin_exam_publish(request, exam_id):
+    if request.method != "POST":
+        return _exam_error("Only POST method is allowed", status=405)
+    try:
+        exam = Exam.objects.select_related("course", "course__assigned_teacher").get(pk=exam_id)
+    except Exam.DoesNotExist:
+        return _exam_error("Exam not found", status=404)
+    if exam.status != "draft":
+        return _exam_error("Only draft exams can be published", status=409, field="status")
+    exam.status = "published"
+    exam.save(update_fields=("status", "updated_at"))
+    return JsonResponse({
+        "success": True,
+        "message": "Exam published successfully",
+        "exam": _serialize_admin_exam(exam),
+    })
+
+
+@role_required("admin")
+def admin_exam_cancel(request, exam_id):
+    if request.method != "POST":
+        return _exam_error("Only POST method is allowed", status=405)
+    try:
+        exam = Exam.objects.select_related("course", "course__assigned_teacher").get(pk=exam_id)
+    except Exam.DoesNotExist:
+        return _exam_error("Exam not found", status=404)
+    exam.status = "cancelled"
+    exam.save(update_fields=("status", "updated_at"))
+    return JsonResponse({
+        "success": True,
+        "message": "Exam cancelled successfully",
+        "exam": _serialize_admin_exam(exam),
+    })
+
+
 @approved_student_required
 def student_notices(request):
     if request.method != "GET":
@@ -976,49 +1287,6 @@ def create_student(request):
         )
 
 
-def test_create_student(request):
-    return HttpResponse("""
-        <h2>Create Student</h2>
-
-        <form id="student-form">
-            <input name="name" placeholder="Name" required><br>
-            <input name="student_id" placeholder="Student ID" required><br>
-            <input name="department" placeholder="Department" required><br>
-            <input name="semester" type="number" min="1" placeholder="Semester" required><br>
-
-    <select name="status" required>
-    <option value="active">Active</option>
-    <option value="inactive">Inactive</option>
-</select><br>
-
-<button type="submit">Create Student</button>
-        </form>
-
-        <p id="result"></p>
-
-        <script>
-            const form = document.getElementById('student-form');
-            const result = document.getElementById('result');
-
-            form.addEventListener('submit', async function(event) {
-                event.preventDefault();
-
-                const formData = new FormData(form);
-                const data = Object.fromEntries(formData.entries());
-
-                const response = await fetch('/student/create/', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify(data)
-                });
-
-                const resultData = await response.json();
-                result.textContent = JSON.stringify(resultData);
-            });
-        </script>
-    """)
 @role_required('admin')
 def update_student(request, student_id):
     if request.method != 'PUT':
@@ -1091,84 +1359,6 @@ def delete_student(request, student_id):
         'message': 'Student deleted successfully',
         'student_id': student_id,
     })
-def test_delete_student(request):
-    return HttpResponse("""
-        <h2>Delete Student</h2>
-
-        <form id="delete-form">
-            <input name="student_id" placeholder="Student ID" required>
-            <button type="submit">Delete Student</button>
-        </form>
-
-        <p id="result"></p>
-
-        <script>
-            const form = document.getElementById('delete-form');
-            const result = document.getElementById('result');
-
-            form.addEventListener('submit', async function(event) {
-                event.preventDefault();
-
-                const studentId = new FormData(form).get('student_id');
-
-                const response = await fetch(
-                    `/student/${studentId}/delete/`,
-                    { method: 'DELETE' }
-                );
-
-                const responseText = await response.text();
-                result.textContent = 'HTTP ' + response.status + ': ' + responseText;
-            });
-        </script>
-    """)
-def test_update_student(request):
-    return HttpResponse("""
-        <h2>Update Student</h2>
-
-        <form id="update-form">
-            <input name="student_id" placeholder="Student ID" required><br>
-            <input name="name" placeholder="New name" required><br>
-            <input name="department" placeholder="New department" required><br>
-            <input name="semester" type="number" min="1" placeholder="New semester" required><br>
-             <select name="status">
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-            </select><br>
-            <button type="submit">Update Student</button>
-        </form>
-
-        <p id="result"></p>
-
-        <script>
-    const form = document.getElementById('update-form');
-    const result = document.getElementById('result');
-
-    form.addEventListener('submit', async function(event) {
-        event.preventDefault();
-        result.textContent = 'Updating...';
-
-        try {
-            const formData = new FormData(form);
-            const data = Object.fromEntries(formData.entries());
-            const studentId = data.student_id;
-            delete data.student_id;
-
-            const response = await fetch(`/student/${studentId}/update/`, {
-                method: 'PUT',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(data)
-            });
-
-            const responseText = await response.text();
-            result.textContent = 'HTTP ' + response.status + ': ' + responseText; 
-        } catch (error) {
-            result.textContent = 'Request failed: ' + error.message;
-        }
-    });
-</script>
-    """)
 
 @login_required_api
 def student_courses(request, student_id):
@@ -1499,94 +1689,6 @@ def register_user(request):
         "role": role,
     })
 
-def test_register(request):
-    return HttpResponse("""
-        <h2>Register Test</h2>
-
-        <input id="username" placeholder="Username"><br><br>
-        <input id="email" type="email" placeholder="Email"><br><br>
-
-        <input id="password" type="password" placeholder="Password"><br><br>
-
-        <select id="role">
-            <option value="student">Student</option>
-            <option value="teacher">Teacher</option>
-        </select><br><br>
-
-        <div id="studentIdField">
-    <input id="student_id" type="text" placeholder="Student ID">
-</div><br>
-<div id="teacherFields" style="display:none;">
-
-    <input id="full_name" placeholder="Full Name"><br><br>
-
-    <input id="phone" type="text" placeholder="Phone"><br><br>
-
-    <input id="date_of_birth" type="date"><br><br>
-
-    <select id="gender">
-        <option value="">Select Gender</option>
-        <option value="male">Male</option>
-        <option value="female">Female</option>
-        <option value="other">Other</option>
-    </select><br><br>
-
-    <input id="employee_id" placeholder="Employee ID"><br><br>
-
-    <input id="department" placeholder="Department"><br><br>
-
-    <input id="designation" placeholder="Designation"><br><br>
-
-    <input id="qualification" placeholder="Qualification"><br><br>
-
-    <input id="experience" type="number" min="0" placeholder="Experience (Years)"><br><br>
-
-    <input id="join_date" type="date"><br><br>
-
-</div>
-
-        <button onclick="registerUser()">Register</button>
-        <pre id="result"></pre>
-
-        <script>
-       document.getElementById('role').addEventListener('change', function() {
-    const studentField = document.getElementById('studentIdField');
-    const teacherFields = document.getElementById('teacherFields');
-
-    studentField.style.display =
-        this.value === 'student' ? 'block' : 'none';
-
-    teacherFields.style.display =
-        this.value === 'teacher' ? 'block' : 'none';
-});
-        async function registerUser() {
-            const response = await fetch('/register/', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    username: document.getElementById('username').value,
-                    email: document.getElementById('email').value,
-                    password: document.getElementById('password').value,
-                    role: document.getElementById('role').value,
-                    student_id: document.getElementById('student_id').value,
-                    full_name: document.getElementById('full_name').value,
-                    phone: document.getElementById('phone').value,
-                    date_of_birth: document.getElementById('date_of_birth').value,
-                    gender: document.getElementById('gender').value,
-                    employee_id: document.getElementById('employee_id').value,
-                    department: document.getElementById('department').value,
-                    designation: document.getElementById('designation').value,
-                    qualification: document.getElementById('qualification').value,
-                    experience: document.getElementById('experience').value,
-                    join_date: document.getElementById('join_date').value
-                })
-            });
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 
 @ensure_csrf_cookie
 def logout_user(request):
@@ -1664,29 +1766,6 @@ def login_user(request):
     })
 
 
-def test_login(request):
-    return HttpResponse("""
-        <h2>Login Test</h2>
-        <input id="username" placeholder="Username"><br><br>
-        <input id="password" type="password" placeholder="Password"><br><br>
-        <button onclick="loginUser()">Login</button>
-        <pre id="result"></pre>
-
-        <script>
-        async function loginUser() {
-            const response = await fetch('/login/', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    username: document.getElementById('username').value,
-                    password: document.getElementById('password').value
-                })
-            });
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def pending_teachers(request):
     if request.method != "GET":
@@ -2320,34 +2399,6 @@ def approve_teacher(request, username):
         "success": True,
         "message": "Teacher approved successfully"
     })
-def test_approve_teacher(request):
-    return HttpResponse("""
-        <h2>Approve Teacher Test</h2>
-
-        <input id="username" placeholder="Enter teacher username">
-        <button onclick="approveTeacher()">Approve</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function approveTeacher() {
-            const username = document.getElementById('username').value.trim();
-
-            if (!username) {
-                alert('Please enter username');
-                return;
-            }
-
-            const response = await fetch(
-                '/admin/approve-teacher/' + encodeURIComponent(username) + '/',
-                { method: 'POST' }
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def reject_teacher(request, username):
     if request.method != "POST":
@@ -2375,111 +2426,7 @@ def reject_teacher(request, username):
         "success": True,
         "message": "Teacher rejected successfully"
     })
-def test_reject_teacher(request):
-    return HttpResponse("""
-        <h2>Reject Teacher Test</h2>
 
-        <input id="username" placeholder="Teacher Username">
-
-        <button onclick="rejectTeacher()">Reject</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function rejectTeacher() {
-            const username = document.getElementById('username').value;
-
-            const response = await fetch(
-                `/admin/reject-teacher/${encodeURIComponent(username)}/`,
-                { method: 'POST' }
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
-
-def test_update_teacher(request):
-    return HttpResponse("""
-        <h2>Update Teacher Test</h2>
-
-        <input id="username" placeholder="Teacher Username">
-
-        <textarea id="data" rows="8" cols="50">
-{"phone": "01712345678", "designation": "Senior Lecturer"}
-        </textarea>
-
-        <br><br>
-        <button onclick="updateTeacher()">Update Teacher</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function updateTeacher() {
-            const username = document.getElementById('username').value.trim();
-
-            try {
-                const data = JSON.parse(
-                    document.getElementById('data').value
-                );
-
-                const response = await fetch(
-                    '/admin/teachers/' + encodeURIComponent(username) + '/update/',
-                    {
-                        method: 'PUT',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify(data)
-                    }
-                );
-
-                document.getElementById('result').textContent =
-                    await response.text();
-
-            } catch (error) {
-                document.getElementById('result').textContent =
-                    error.message;
-            }
-        }
-        </script>
-    """)
-def test_delete_teacher(request):
-    return HttpResponse("""
-        <h2>Delete Teacher Test</h2>
-
-        <input id="username" placeholder="Teacher Username">
-
-        <br><br>
-
-        <button onclick="deleteTeacher()">Delete Teacher</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function deleteTeacher() {
-            const username = document.getElementById('username').value.trim();
-
-            if (!username) {
-                alert('Please enter username');
-                return;
-            }
-
-            if (!confirm('Are you sure you want to delete this teacher?')) {
-                return;
-            }
-
-            const response = await fetch(
-                '/admin/teachers/' + encodeURIComponent(username) + '/delete/',
-                { method: 'DELETE' }
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def create_department(request):
     if request.method != "POST":
@@ -2581,44 +2528,6 @@ def create_department(request):
             "status": department.status
         }
     }, status=201)
-def test_create_department(request):
-    return HttpResponse("""
-        <h2>Create Department Test</h2>
-
-        <input id="name" placeholder="Department Name"><br><br>
-
-        <input id="code" placeholder="Department Code"><br><br>
-
-        <textarea id="description" placeholder="Description"></textarea><br><br>
-
-        <input id="head" placeholder="Head of Department"><br><br>
-
-        <button onclick="createDepartment()">Add Department</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function createDepartment() {
-            const data = {
-                name: document.getElementById('name').value,
-                code: document.getElementById('code').value,
-                description: document.getElementById('description').value,
-                head_of_department: document.getElementById('head').value
-            };
-
-            const response = await fetch('/admin/departments/create/', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(data)
-            });
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def all_departments(request):
     if request.method != "GET":
@@ -3567,23 +3476,6 @@ def admin_schedule_delete(request, schedule_id):
     })
 
 
-def test_all_departments(request):
-    return HttpResponse("""
-        <h2>All Departments Test</h2>
-
-        <button onclick="loadDepartments()">Load Departments</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function loadDepartments() {
-            const response = await fetch('/admin/departments/');
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def department_details(request, department_id):
     if request.method != "GET":
@@ -3609,29 +3501,6 @@ def department_details(request, department_id):
             "created_at": department.created_at
         }
     })
-def test_department_details(request):
-    return HttpResponse("""
-        <h2>Department Details Test</h2>
-
-        <input id="department_id" placeholder="Department ID">
-
-        <button onclick="loadDepartment()">Get Details</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function loadDepartment() {
-            const id = document.getElementById('department_id').value;
-
-            const response = await fetch(
-                `/admin/departments/${id}/`
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def update_department(request, department_id):
     if request.method != "PUT":
@@ -3738,51 +3607,6 @@ def update_department(request, department_id):
             "status": department.status
         }
     })
-def test_update_department(request):
-    return HttpResponse("""
-        <h2>Update Department Test</h2>
-
-        <input id="department_id" placeholder="Department ID"><br><br>
-
-        <textarea id="data" rows="8" cols="40">{
-    "name": "Computer Science and Engineering",
-    "description": "Updated department description"
-}</textarea><br><br>
-
-        <button onclick="updateDepartment()">Update Department</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function updateDepartment() {
-            const id = document.getElementById('department_id').value;
-
-            try {
-                const data = JSON.parse(
-                    document.getElementById('data').value
-                );
-
-                const response = await fetch(
-                    `/admin/departments/${id}/update/`,
-                    {
-                        method: 'PUT',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify(data)
-                    }
-                );
-
-                document.getElementById('result').textContent =
-                    await response.text();
-
-            } catch (error) {
-                document.getElementById('result').textContent =
-                    error.message;
-            }
-        }
-        </script>
-    """)
 @role_required("admin")
 def delete_department(request, department_id):
     if request.method != "DELETE":
@@ -3808,36 +3632,6 @@ def delete_department(request, department_id):
         "success": True,
         "message": "Department deleted successfully"
     })
-def test_delete_department(request):
-    return HttpResponse("""
-        <h2>Delete Department Test</h2>
-
-        <input id="department_id" placeholder="Department ID"><br><br>
-
-        <button onclick="deleteDepartment()">Delete Department</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function deleteDepartment() {
-            const id = document.getElementById('department_id').value;
-
-            if (!confirm('Are you sure you want to delete this department?')) {
-                return;
-            }
-
-            const response = await fetch(
-                `/admin/departments/${id}/delete/`,
-                {
-                    method: 'DELETE'
-                }
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 @role_required("admin")
 def search_departments(request):
     if request.method != "GET":
@@ -3885,41 +3679,6 @@ def search_departments(request):
         "total_departments": len(department_list),
         "departments": department_list
     })
-def test_search_departments(request):
-    return HttpResponse("""
-        <h2>Search Departments Test</h2>
-
-        <input id="search" placeholder="Search name, code or HOD"><br><br>
-
-        <select id="status">
-            <option value="">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-        </select><br><br>
-
-        <button onclick="searchDepartments()">Search</button>
-
-        <pre id="result"></pre>
-
-        <script>
-        async function searchDepartments() {
-            const search = document.getElementById('search').value;
-            const status = document.getElementById('status').value;
-
-            const params = new URLSearchParams();
-
-            if (search) params.append('search', search);
-            if (status) params.append('status', status);
-
-            const response = await fetch(
-                `/admin/departments/search/?${params.toString()}`
-            );
-
-            document.getElementById('result').textContent =
-                await response.text();
-        }
-        </script>
-    """)
 
 @role_required("admin")
 def create_course(request):
@@ -3983,166 +3742,8 @@ def create_course(request):
         "course": _serialize_course(course),
     }, status=201)
 
-@ensure_csrf_cookie
-def test_create_course(request):
-    return HttpResponse("""
-        <h2>Create Course Test</h2>
 
-        <input id="course_code" placeholder="Course Code"><br><br>
-        <input id="title" placeholder="Course Title"><br><br>
-        <input id="credits" type="number" placeholder="Credits"><br><br>
-        <input id="semester" type="number" placeholder="Semester"><br><br>
-        <input id="department_id" type="number" placeholder="Department ID"><br><br>
-        <textarea id="description" placeholder="Description"></textarea><br><br>
-        <input id="instructor_name" placeholder="Instructor Name"><br><br>
-        <input id="instructor_email" type="email" placeholder="Instructor Email"><br><br>
 
-        <button onclick="createCourse()">Create Course</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            function createCourse() {
-                const data = {
-                    course_code: document.getElementById("course_code").value,
-                    title: document.getElementById("title").value,
-                    credits: Number(document.getElementById("credits").value),
-                    semester: Number(document.getElementById("semester").value),
-                    department_id: Number(document.getElementById("department_id").value),
-                    description: document.getElementById("description").value,
-                    instructor_name: document.getElementById("instructor_name").value,
-                    instructor_email: document.getElementById("instructor_email").value
-                };
-
-                fetch("/admin/courses/create/", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "X-CSRFToken": getCsrfToken()
-                    },
-                    body: JSON.stringify(data)
-                })
-                .then(response => response.json())
-                .then(result => {
-                    document.getElementById("result").textContent =
-                        JSON.stringify(result, null, 2);
-                })
-                .catch(error => {
-                    document.getElementById("result").textContent = error;
-                });
-            }
-        </script>
-    """)
-
-@ensure_csrf_cookie
-def test_update_course(request):
-    return HttpResponse("""
-        <h2>Update Course Test</h2>
-
-        <input id="course_id" type="number" placeholder="Course ID"><br><br>
-        <textarea id="course_data" rows="12" cols="50">
-{
-    "title": "Advanced Data Structures",
-    "credits": 3,
-    "semester": 2
-}
-        </textarea><br><br>
-
-        <button onclick="updateCourse()">Update Course</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            function updateCourse() {
-                const courseId = document.getElementById("course_id").value;
-
-                let data;
-
-                try {
-                    data = JSON.parse(
-                        document.getElementById("course_data").value
-                    );
-                } catch (error) {
-                    document.getElementById("result").textContent =
-                        "Invalid JSON data";
-                    return;
-                }
-
-                fetch(`/admin/courses/${courseId}/update/`, {
-                    method: "PUT",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "X-CSRFToken": getCsrfToken()
-                    },
-                    body: JSON.stringify(data)
-                })
-                .then(response => response.json())
-                .then(result => {
-                    document.getElementById("result").textContent =
-                        JSON.stringify(result, null, 2);
-                })
-                .catch(error => {
-                    document.getElementById("result").textContent = error;
-                });
-            }
-        </script>
-    """)
-
-@ensure_csrf_cookie
-def test_delete_course(request):
-    return HttpResponse("""
-        <h2>Delete Course Test</h2>
-
-        <input id="course_id" type="number" placeholder="Course ID">
-        <button onclick="deleteCourse()">Delete Course</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            async function deleteCourse() {
-                const courseId = document.getElementById("course_id").value;
-
-                const response = await fetch(
-                    `/admin/courses/${courseId}/delete/`,
-                    {
-                        method: "DELETE",
-                        headers: {
-                            "X-CSRFToken": getCsrfToken()
-                        }
-                    }
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def search_courses(request):
     if request.method != "GET":
@@ -4212,41 +3813,6 @@ def search_courses(request):
         "total_courses": len(course_list),
         "courses": course_list
     })
-def test_search_courses(request):
-    return HttpResponse("""
-        <h2>Search & Filter Courses</h2>
-
-        <input id="search" placeholder="Search course">
-        <input id="department" type="number" placeholder="Department ID">
-        <input id="semester" type="number" placeholder="Semester">
-
-        <button onclick="searchCourses()">Search</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function searchCourses() {
-                const search = document.getElementById("search").value;
-                const department = document.getElementById("department").value;
-                const semester = document.getElementById("semester").value;
-
-                const params = new URLSearchParams();
-
-                if (search) params.append("search", search);
-                if (department) params.append("department", department);
-                if (semester) params.append("semester", semester);
-
-                const response = await fetch(
-                    `/admin/courses/search/?${params.toString()}`
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 
 def _notice_error(field, message, status=400):
     payload = {"error": message}
@@ -4345,49 +3911,6 @@ def create_notice(request):
     }, status=201)
 
 
-@ensure_csrf_cookie
-def test_create_notice(request):
-    return HttpResponse("""
-        <h2>Create Notice Test</h2>
-
-        <input id="title" placeholder="Notice Title"><br><br>
-
-        <textarea id="message" placeholder="Notice Message"></textarea>
-        <br><br>
-
-        <button onclick="createNotice()">Create Notice</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            async function createNotice() {
-                const title = document.getElementById("title").value;
-                const message = document.getElementById("message").value;
-
-                const response = await fetch("/admin/notices/create/", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "X-CSRFToken": getCsrfToken()
-                    },
-                    body: JSON.stringify({title, message})
-                });
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 @ensure_csrf_cookie
 def all_notices(request):
@@ -4408,24 +3931,6 @@ def all_notices(request):
         "total_notices": len(notice_list),
         "notices": notice_list
     })
-def test_all_notices(request):
-    return HttpResponse("""
-        <h2>All Notices Test</h2>
-
-        <button onclick="loadNotices()">Load Notices</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadNotices() {
-                const response = await fetch("/admin/notices/");
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def notice_details(request, notice_id):
     if request.method != "GET":
@@ -4448,31 +3953,6 @@ def notice_details(request, notice_id):
         "success": True,
         "notice": _serialize_notice(notice),
     })
-def test_notice_details(request):
-    return HttpResponse("""
-        <h2>Notice Details Test</h2>
-
-        <input id="notice_id" type="number" placeholder="Notice ID">
-
-        <button onclick="loadNotice()">View Notice</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadNotice() {
-                const noticeId = document.getElementById("notice_id").value;
-
-                const response = await fetch(
-                    `/admin/notices/${noticeId}/`
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def update_notice(request, notice_id):
     if request.method != "PUT":
@@ -4503,60 +3983,6 @@ def update_notice(request, notice_id):
     })
 
 
-@ensure_csrf_cookie
-def test_update_notice(request):
-    return HttpResponse("""
-        <h2>Update Notice Test</h2>
-
-        <input id="notice_id" type="number" placeholder="Notice ID"><br><br>
-
-        <input id="title" placeholder="New Title"><br><br>
-
-        <textarea id="message" placeholder="New Message"></textarea>
-        <br><br>
-
-        <button onclick="updateNotice()">Update Notice</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            async function updateNotice() {
-                const noticeId = document.getElementById("notice_id").value;
-                const title = document.getElementById("title").value;
-                const message = document.getElementById("message").value;
-
-                const body = {};
-
-                if (title) body.title = title;
-                if (message) body.message = message;
-
-                const response = await fetch(
-                    `/admin/notices/${noticeId}/update/`,
-                    {
-                        method: "PUT",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "X-CSRFToken": getCsrfToken()
-                        },
-                        body: JSON.stringify(body)
-                    }
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def delete_notice(request, notice_id):
     if request.method != "DELETE":
@@ -4579,46 +4005,6 @@ def delete_notice(request, notice_id):
             "title": notice_title
         }
     })
-@ensure_csrf_cookie
-def test_delete_notice(request):
-    return HttpResponse("""
-        <h2>Delete Notice Test</h2>
-
-        <input id="notice_id" type="number" placeholder="Notice ID">
-
-        <button onclick="deleteNotice()">Delete Notice</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            function getCsrfToken() {
-                const cookie = document.cookie
-                    .split(";")
-                    .map(value => value.trim())
-                    .find(value => value.startsWith("csrftoken="));
-                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
-            }
-
-            async function deleteNotice() {
-                const noticeId = document.getElementById("notice_id").value;
-
-                const response = await fetch(
-                    `/admin/notices/${noticeId}/delete/`,
-                    {
-                        method: "DELETE",
-                        headers: {
-                            "X-CSRFToken": getCsrfToken()
-                        }
-                    }
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def search_notices(request):
     if request.method != "GET":
@@ -4649,37 +4035,6 @@ def search_notices(request):
         "total_notices": len(notice_list),
         "notices": notice_list
     })
-def test_search_notices(request):
-    return HttpResponse("""
-        <h2>Search Notices Test</h2>
-
-        <input id="search" placeholder="Search by title or message">
-
-        <button onclick="searchNotices()">Search</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function searchNotices() {
-                const search = document.getElementById("search").value;
-
-                const params = new URLSearchParams();
-
-                if (search) {
-                    params.append("search", search);
-                }
-
-                const response = await fetch(
-                    `/admin/notices/search/?${params.toString()}`
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 def _percentage(numerator, denominator):
     return round(float(numerator * 100 / denominator), 2) if denominator else 0
 
@@ -4871,24 +4226,6 @@ def admin_dashboard(request):
             "pass_rate": performance["pass_rate"],
         }
     })
-def test_admin_dashboard(request):
-    return HttpResponse("""
-        <h2>Admin Dashboard Test</h2>
-
-        <button onclick="loadDashboard()">Load Dashboard</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadDashboard() {
-                const response = await fetch("/admin/dashboard/");
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def department_academic_summary(request):
     if request.method != "GET":
@@ -4908,48 +4245,6 @@ def department_academic_summary(request):
         "total_departments": len(summary),
         "summary": summary
     })
-def test_department_summary(request):
-    return HttpResponse("""
-        <h2>Department Academic Summary Test</h2>
-
-        <button onclick="loadSummary()">Load Summary</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadSummary() {
-                const response = await fetch(
-                    "/admin/reports/department-summary/"
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
-@role_required("admin")
-def test_teacher_records(request):
-    if request.method != "GET":
-        return JsonResponse(
-            {"error": "Only GET method is allowed"},
-            status=405
-        )
-
-    teachers = Teacher.objects.select_related("user").all().values(
-        "id",
-        "user_id",
-        "user__username",
-        "user__email",
-        "full_name",
-        "department",
-        "status"
-    )
-
-    return JsonResponse({
-        "teachers": list(teachers)
-    })
 @role_required("admin")
 def performance_trend(request):
     if request.method != "GET":
@@ -4967,27 +4262,6 @@ def performance_trend(request):
             "data": performance,
         }
     })
-def test_performance_trend(request):
-    return HttpResponse("""
-        <h2>Performance Trend Test</h2>
-
-        <button onclick="loadTrend()">Load Data</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadTrend() {
-                const response = await fetch(
-                    "/admin/reports/performance-trend/"
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def admin_attendance(request):
     if request.method != "GET":
@@ -5194,27 +4468,6 @@ def attendance_status(request):
             "data": summary,
         }
     })
-def test_attendance_status(request):
-    return HttpResponse("""
-        <h2>Attendance Status Test</h2>
-
-        <button onclick="loadAttendance()">Load Data</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadAttendance() {
-                const response = await fetch(
-                    "/admin/reports/attendance-status/"
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def reports_overview(request):
     if request.method != "GET":
@@ -5256,27 +4509,6 @@ def reports_overview(request):
             "message": "Published result and attendance analytics loaded successfully.",
         }
     })
-def test_reports_overview(request):
-    return HttpResponse("""
-        <h2>Reports Overview Test</h2>
-
-        <button onclick="loadReports()">Load Reports</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadReports() {
-                const response = await fetch(
-                    "/admin/reports/overview/"
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)
 @role_required("admin")
 def department_comparison(request):
     if request.method != "GET":
@@ -5305,25 +4537,3 @@ def department_comparison(request):
         "success": True,
         "comparison": comparison
     })
-
-def test_department_comparison(request):
-    return HttpResponse("""
-        <h2>Department Comparison Test</h2>
-
-        <button onclick="loadComparison()">Load Comparison</button>
-
-        <pre id="result"></pre>
-
-        <script>
-            async function loadComparison() {
-                const response = await fetch(
-                    "/admin/reports/department-comparison/"
-                );
-
-                const data = await response.json();
-
-                document.getElementById("result").textContent =
-                    JSON.stringify(data, null, 2);
-            }
-        </script>
-    """)

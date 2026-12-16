@@ -89,6 +89,41 @@ class ClassSchedule(models.Model):
     def __str__(self):
         return f"{self.course.course_code} - {self.day}"
 
+
+class Exam(models.Model):
+    STATUS_CHOICES = [
+        ("draft", "Draft"),
+        ("published", "Published"),
+        ("cancelled", "Cancelled"),
+    ]
+
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name="exams",
+    )
+    title = models.CharField(max_length=100)
+    exam_date = models.DateField()
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    room = models.CharField(max_length=100)
+    status = models.CharField(
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default="draft",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def clean(self):
+        super().clean()
+        if self.start_time is not None and self.end_time is not None:
+            if self.end_time <= self.start_time:
+                raise ValidationError({"end_time": "End time must be later than start time."})
+
+    def __str__(self):
+        return f"{self.course.course_code} - {self.title}"
+
 class Enrollment(models.Model):
     student = models.ForeignKey(
         Student,

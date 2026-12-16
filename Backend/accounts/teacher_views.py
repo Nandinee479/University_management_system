@@ -19,6 +19,7 @@ from .models import (
     ClassSchedule,
     Course,
     Enrollment,
+    Exam,
     Result,
     Student,
     UserProfile,
@@ -1097,5 +1098,30 @@ def teacher_schedule_today(request):
         } for s in schedules
     ]
     return JsonResponse({"success": True, "date": date.today().isoformat(), "schedule": data})
+
+
+@approved_teacher_required
+def teacher_exams(request):
+    if request.method != "GET":
+        return JsonResponse({"error": "Only GET method is allowed"}, status=405)
+    exams = Exam.objects.filter(
+        course__assigned_teacher=request.teacher,
+    ).select_related("course").order_by("exam_date", "start_time", "id")
+    data = [
+        {
+            "id": exam.id,
+            "course_id": exam.course_id,
+            "course_code": exam.course.course_code,
+            "course_name": exam.course.title,
+            "title": exam.title,
+            "exam_date": exam.exam_date.isoformat(),
+            "start_time": exam.start_time.strftime("%H:%M"),
+            "end_time": exam.end_time.strftime("%H:%M"),
+            "room": exam.room,
+            "status": exam.status,
+        }
+        for exam in exams
+    ]
+    return JsonResponse({"success": True, "total_exams": len(data), "exams": data})
 
 

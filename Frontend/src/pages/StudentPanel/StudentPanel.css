@@ -851,6 +851,64 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.student-exam-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px;
+}
+
+.student-exam-filters label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--student-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.student-exam-filters select,
+.student-exam-filters input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #e1e6ef;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--student-ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.student-exam-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  color: var(--student-muted);
+  font-size: 10px;
+}
+
+.student-exam-filter-actions button {
+  padding: 7px 9px;
+  border: 1px solid #e1e6ef;
+  border-radius: 7px;
+  background: #fff;
+  color: #526ad0;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.student-exam-filter-actions button:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+.student-exam-table {
+  min-width: 620px;
+}
+
 .student-table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -1150,5 +1208,6 @@
   .student-profile-card .student-status { font-size: 9px; }
   .student-field-grid { grid-template-columns: minmax(0, 1fr); }
   .student-page-intro { align-items: flex-start; }
+  .student-exam-filters { grid-template-columns: minmax(0, 1fr); }
   .student-topbar .student-eyebrow { font-size: 8px; }
 }

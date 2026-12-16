@@ -21,6 +21,9 @@ function getPageComponent(pageName, role) {
   if (role === "admin" && pageName === "Class Routine") {
     return pageModules["./pages/AdminSchedule/AdminSchedule.jsx"]?.default ?? null;
   }
+  if (role === "admin" && pageName === "Exams") {
+    return pageModules["./pages/AdminExams/AdminExams.jsx"]?.default ?? null;
+  }
   const folderMap = {
     "Student Approvals": "StudentApprovals",
     "Teacher Approvals": "TeacherApprovals",
@@ -30,6 +33,7 @@ function getPageComponent(pageName, role) {
     "Attendance": "TeacherAttendance",
     "Results / Marks": "TeacherResults",
     "Class Routine": "TeacherSchedule",
+    Exams: "TeacherExams",
   };
   const folderName = folderMap[pageName] ?? pageName;
 
@@ -61,6 +65,7 @@ const adminMenuItems = [
   { name: "Departments", icon: "▣" },
   { name: "Courses", icon: "▤" },
   { name: "Class Routine", icon: "◷" },
+  { name: "Exams", icon: "▤" },
   { name: "Attendance", icon: "✓" },
   { name: "Results", icon: "▥" },
   { name: "Notices", icon: "♧" },
@@ -75,6 +80,7 @@ const teacherMenuItems = [
   { name: "Attendance", icon: "✓" },
   { name: "Results / Marks", icon: "▥" },
   { name: "Class Routine", icon: "◷" },
+  { name: "Exams", icon: "▤" },
 ];
 
 function LoginPage({ onLogin }) {

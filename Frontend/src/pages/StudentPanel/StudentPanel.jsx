@@ -10,6 +10,7 @@ const menuItems = [
   { name: "Results", icon: "▥" },
   { name: "Assignments", icon: "▣" },
   { name: "Class Routine", icon: "◷" },
+  { name: "Exam Schedule", icon: "▤" },
   { name: "Notice Board", icon: "◉" },
 ];
 
@@ -367,6 +368,65 @@ function StudentResults({ results, onRetry }) {
   );
 }
 
+function StudentExamSchedule({ exams, onRetry }) {
+  const [filters, setFilters] = useState({ course: "", date: "" });
+  const records = exams.data?.exams || [];
+  const courses = [...new Map(records.map((exam) => [String(exam.course_id), exam])).values()]
+    .sort((first, second) => first.course_code.localeCompare(second.course_code));
+  const filtered = records.filter((exam) =>
+    (!filters.course || String(exam.course_id) === filters.course) &&
+    (!filters.date || exam.exam_date === filters.date)
+  );
+
+  return (
+    <div className="student-content">
+      <PageIntro title="Exam Schedule" description="Published examinations for your enrolled courses" />
+      <ResourceMessage resource={exams} onRetry={onRetry} />
+      {!exams.loading && !exams.error && (
+        <>
+          <Panel title="Filter exam schedule" className="student-exam-filter-panel">
+            <div className="student-exam-filters">
+              <label>Course
+                <select value={filters.course} onChange={(event) => setFilters((current) => ({ ...current, course: event.target.value }))}>
+                  <option value="">All courses</option>
+                  {courses.map((exam) => <option key={exam.course_id} value={exam.course_id}>{exam.course_code} · {exam.course_name}</option>)}
+                </select>
+              </label>
+              <label>Date
+                <input type="date" value={filters.date} onChange={(event) => setFilters((current) => ({ ...current, date: event.target.value }))} />
+              </label>
+              <div className="student-exam-filter-actions">
+                <span>{filtered.length} exam{filtered.length === 1 ? "" : "s"}</span>
+                <button type="button" onClick={() => setFilters({ course: "", date: "" })} disabled={!filters.course && !filters.date}>Clear filters</button>
+              </div>
+            </div>
+          </Panel>
+          <Panel title="Published exams">
+            {filtered.length === 0 ? (
+              <p className="student-state">{records.length ? "No published exams match the selected filters." : "No published exams are available for your enrolled courses yet."}</p>
+            ) : (
+              <div className="student-table-wrap">
+                <table className="student-table student-exam-table">
+                  <thead><tr><th>Course</th><th>Exam</th><th>Date</th><th>Time</th><th>Room</th></tr></thead>
+                  <tbody>{filtered.map((exam) => (
+                    <tr key={exam.id}>
+                      <td><strong>{displayValue(exam.course_name)}</strong><small>{displayValue(exam.course_code)}</small></td>
+                      <td>{displayValue(exam.title)}</td>
+                      <td>{formatDate(exam.exam_date)}</td>
+                      <td>{displayValue(exam.start_time)} – {displayValue(exam.end_time)}</td>
+                      <td>{displayValue(exam.room)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+        </>
+      )}
+    </div>
+  );
+}
+
 function StudentRoutine({ courses, onRetry }) {
   const daysOrder = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const entries = (courses.data || []).flatMap((course) =>
@@ -566,6 +626,7 @@ function StudentPanel({ onLogout }) {
   const [courses, setCourses] = useState(emptyResource);
   const [attendance, setAttendance] = useState(emptyResource);
   const [results, setResults] = useState(emptyResource);
+  const [exams, setExams] = useState(emptyResource);
   const [notices, setNotices] = useState(emptyResource);
   const [assignments, setAssignments] = useState(emptyResource);
   const [assignmentRefresh, setAssignmentRefresh] = useState(0);
@@ -602,6 +663,7 @@ function StudentPanel({ onLogout }) {
           loadResource(`/student/${studentId}/courses/`, setCourses, "Courses", Array.isArray),
           loadResource("/student/attendance/", setAttendance, "Attendance", (data) => data && Array.isArray(data.attendance)),
           loadResource("/student/results/", setResults, "Results", (data) => data && Array.isArray(data.results)),
+          loadResource("/student/exams/", setExams, "Exam schedule", (data) => data && Array.isArray(data.exams)),
           loadResource("/student/notices/", setNotices, "Notices", (data) => data && Array.isArray(data.notices)),
         ]);
       } catch (error) {
@@ -665,6 +727,7 @@ function StudentPanel({ onLogout }) {
     setCourses(emptyResource);
     setAttendance(emptyResource);
     setResults(emptyResource);
+    setExams(emptyResource);
     setNotices(emptyResource);
     setAssignments(emptyResource);
     setRetry((count) => count + 1);
@@ -721,6 +784,7 @@ function StudentPanel({ onLogout }) {
         {activePage === "My Courses" && <StudentCourses courses={courses} onRetry={triggerRetry} />}
         {activePage === "Attendance" && <StudentAttendance attendance={attendance} onRetry={triggerRetry} />}
         {activePage === "Results" && <StudentResults results={results} onRetry={triggerRetry} />}
+        {activePage === "Exam Schedule" && <StudentExamSchedule exams={exams} onRetry={triggerRetry} />}
         {activePage === "Class Routine" && <StudentRoutine courses={courses} onRetry={triggerRetry} />}
         {activePage === "Notice Board" && <StudentNotices notices={notices} onRetry={triggerRetry} />}
         {activePage === "Assignments" && <StudentAssignments resource={assignments} onRetry={() => setAssignmentRefresh((count) => count + 1)} onRefresh={() => setAssignmentRefresh((count) => count + 1)} />}
