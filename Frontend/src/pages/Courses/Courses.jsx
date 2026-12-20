@@ -1,149 +1,268 @@
-
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./Courses.css";
-
-const initialCourses = [
-  {
-    id: 1,
-    code: "CSE301",
-    name: "Data Structures & Algorithms",
-    description: "Fundamental data structures and algorithm design techniques.",
-    department: "CSE",
-    credits: 3,
-    semester: "Sem 3",
-    assigned: "Dr. Sarah Mitchell",
-  },
-  {
-    id: 2,
-    code: "CSE302",
-    name: "Database Management Systems",
-    description: "Relational databases, SQL, and database design.",
-    department: "CSE",
-    credits: 3,
-    semester: "Sem 3",
-    assigned: "Dr. Sarah Mitchell",
-  },
-  {
-    id: 3,
-    code: "EEE201",
-    name: "Circuit Analysis",
-    description: "Analysis of DC and AC circuits.",
-    department: "EEE",
-    credits: 3,
-    semester: "Sem 2",
-    assigned: "Mr. James Okafor",
-  },
-  {
-    id: 4,
-    code: "EEE301",
-    name: "Digital Electronics",
-    description: "Logic gates, flip-flops, and digital circuit design.",
-    department: "EEE",
-    credits: 3,
-    semester: "Sem 3",
-    assigned: "Mr. James Okafor",
-  },
-  {
-    id: 5,
-    code: "BBA201",
-    name: "Principles of Management",
-    description: "Fundamentals of organizational management.",
-    department: "BBA",
-    credits: 3,
-    semester: "Sem 2",
-    assigned: "Ms. Priya Sharma",
-  },
-  {
-    id: 6,
-    code: "MAT101",
-    name: "Calculus I",
-    description: "Differential and integral calculus.",
-    department: "MAT",
-    credits: 3,
-    semester: "Sem 1",
-    assigned: "Mr. David Chen",
-  },
-  {
-    id: 7,
-    code: "MAT201",
-    name: "Linear Algebra",
-    description: "Vectors, matrices, and linear transformations.",
-    department: "MAT",
-    credits: 3,
-    semester: "Sem 2",
-    assigned: "Mr. David Chen",
-  },
-  {
-    id: 8,
-    code: "BIO101",
-    name: "Cell Biology",
-    description: "Structure and function of cells.",
-    department: "BIO",
-    credits: 3,
-    semester: "Sem 1",
-    assigned: "Mr. Ali Hassan",
-  },
-  {
-    id: 9,
-    code: "CSE401",
-    name: "Software Engineering",
-    description: "Software development lifecycle and methodologies.",
-    department: "CSE",
-    credits: 3,
-    semester: "Sem 4",
-    assigned: "Dr. Rachel Evans",
-  },
-  {
-    id: 10,
-    code: "CSE402",
-    name: "Computer Networks",
-    description: "Network protocols, architecture, and design.",
-    department: "CSE",
-    credits: 3,
-    semester: "Sem 4",
-    assigned: "Dr. Rachel Evans",
-  },
-];
 
 const emptyForm = {
   code: "",
   name: "",
   description: "",
-  department: "CSE",
-  credits: 3,
-  semester: "Sem 1",
+  departmentId: "",
+  credits: "3",
+  semester: "1",
   assigned: "",
+  instructorEmail: "",
 };
 
+const semesterOptions = [1, 2, 3, 4, 5, 6, 7, 8];
+
+async function readApiResponse(response) {
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    if (!response.ok) {
+      throw new Error(`Request failed (HTTP ${response.status}).`);
+    }
+    throw new Error("The server returned an invalid response.");
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      data?.error ||
+        data?.message ||
+        `Request failed (HTTP ${response.status}).`
+    );
+  }
+
+  return data;
+}
+
+function mapCourse(course) {
+  return {
+    id: course.id,
+    code: course.course_code,
+    name: course.title,
+    description: course.description || "",
+    department: course.department_name || "",
+    departmentCode: course.department_code || "",
+    departmentId: course.department_id,
+    credits: course.credits,
+    semester: `Sem ${course.semester}`,
+    semesterValue: course.semester,
+    assigned: course.instructor_name || "",
+    instructorEmail: course.instructor_email || "",
+  };
+}
+
+function getCsrfToken() {
+  const csrfCookie = document.cookie
+    .split(";")
+    .map((cookie) => cookie.trim())
+    .find((cookie) => cookie.startsWith("csrftoken="));
+
+  return csrfCookie
+    ? decodeURIComponent(csrfCookie.slice("csrftoken=".length))
+    : "";
+}
+
 function Courses() {
-  const [courses, setCourses] = useState(initialCourses);
+  const [courses, setCourses] = useState([]);
+  const [totalCourses, setTotalCourses] = useState(0);
+  const [departments, setDepartments] = useState([]);
+  const [departmentsLoading, setDepartmentsLoading] = useState(true);
+  const [departmentsError, setDepartmentsError] = useState("");
+  const [departmentRetry, setDepartmentRetry] = useState(0);
   const [search, setSearch] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("All");
-  const [showModal, setShowModal] = useState(false);
+  const [semesterFilter, setSemesterFilter] = useState("All");
+  const [coursesLoading, setCoursesLoading] = useState(true);
+  const [coursesError, setCoursesError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [modalMode, setModalMode] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [formError, setFormError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [deletingId, setDeletingId] = useState(null);
+  const [detailsId, setDetailsId] = useState(null);
+  const [courseDetails, setCourseDetails] = useState(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState("");
+  const [detailsRetry, setDetailsRetry] = useState(0);
+  const courseRequestId = useRef(0);
 
-  const filteredCourses = courses.filter((course) => {
-    const searchText =
-      `${course.name} ${course.code}`.toLowerCase();
+  const activeDepartments = departments.filter(
+    (department) => department.status === "active"
+  );
+  const departmentCount = departments.length;
+  const semesterFilterOptions = [
+    ...new Set([
+      ...semesterOptions,
+      ...courses.map((course) => course.semesterValue),
+      Number(semesterFilter),
+    ]),
+  ]
+    .filter((semester) => Number.isInteger(semester) && semester > 0)
+    .sort((first, second) => first - second);
+  const formSemesterOptions = [
+    ...new Set([...semesterOptions, Number(form.semester)]),
+  ]
+    .filter((semester) => Number.isInteger(semester) && semester > 0)
+    .sort((first, second) => first - second);
 
-    const matchesSearch = searchText.includes(search.toLowerCase());
+  useEffect(() => {
+    const controller = new AbortController();
+    setDepartmentsLoading(true);
+    setDepartmentsError("");
 
-    const matchesDepartment =
-      departmentFilter === "All" ||
-      course.department === departmentFilter;
+    async function loadDepartments() {
+      try {
+        const response = await fetch("/admin/departments/", {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        const data = await readApiResponse(response);
+        if (!data || !Array.isArray(data.departments)) {
+          throw new Error("The server returned an invalid department list.");
+        }
 
-    return matchesSearch && matchesDepartment;
-  });
+        if (!controller.signal.aborted) {
+          setDepartments(data.departments);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setDepartmentsError(error.message || "Unable to load departments.");
+          setDepartments([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setDepartmentsLoading(false);
+        }
+      }
+    }
 
-  const departmentCount = new Set(
-    courses.map((course) => course.department)
-  ).size;
+    loadDepartments();
+    return () => controller.abort();
+  }, [departmentRetry]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const requestId = ++courseRequestId.current;
+    const params = new URLSearchParams();
+    const normalizedSearch = search.trim();
+
+    if (normalizedSearch) {
+      params.set("search", normalizedSearch);
+    }
+    if (departmentFilter !== "All") {
+      params.set("department", departmentFilter);
+    }
+    if (semesterFilter !== "All") {
+      params.set("semester", semesterFilter);
+    }
+
+    const hasFilters = Boolean(
+      normalizedSearch ||
+        departmentFilter !== "All" ||
+        semesterFilter !== "All"
+    );
+    const endpoint = hasFilters
+      ? `/admin/courses/search/?${params.toString()}`
+      : "/admin/courses/";
+
+    setCoursesLoading(true);
+    setCoursesError("");
+
+    async function loadCourses() {
+      try {
+        const response = await fetch(endpoint, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        const data = await readApiResponse(response);
+        if (!data || !Array.isArray(data.courses)) {
+          throw new Error("The server returned an invalid course list.");
+        }
+
+        if (requestId === courseRequestId.current) {
+          setCourses(data.courses.map(mapCourse));
+          setTotalCourses(
+            Number.isInteger(data.total_courses)
+              ? data.total_courses
+              : data.courses.length
+          );
+        }
+      } catch (error) {
+        if (
+          error.name !== "AbortError" &&
+          requestId === courseRequestId.current
+        ) {
+          setCoursesError(error.message || "Unable to load courses.");
+        }
+      } finally {
+        if (requestId === courseRequestId.current) {
+          setCoursesLoading(false);
+        }
+      }
+    }
+
+    const timeout = window.setTimeout(loadCourses, hasFilters ? 300 : 0);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+      if (requestId === courseRequestId.current) {
+        courseRequestId.current += 1;
+      }
+    };
+  }, [search, departmentFilter, semesterFilter, refreshKey]);
+
+  useEffect(() => {
+    if (detailsId === null) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setDetailsLoading(true);
+    setDetailsError("");
+    setCourseDetails(null);
+
+    async function loadDetails() {
+      try {
+        const response = await fetch(`/admin/courses/${detailsId}/`, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        const data = await readApiResponse(response);
+        if (
+          !data?.course ||
+          typeof data.course !== "object" ||
+          Array.isArray(data.course)
+        ) {
+          throw new Error("The server returned invalid course details.");
+        }
+        if (!controller.signal.aborted) {
+          setCourseDetails(data.course);
+        }
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          setDetailsError(error.message || "Unable to load course details.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setDetailsLoading(false);
+        }
+      }
+    }
+
+    loadDetails();
+    return () => controller.abort();
+  }, [detailsId, detailsRetry]);
 
   function openAddModal() {
     setEditingId(null);
-    setForm(emptyForm);
-    setShowModal(true);
+    setForm({ ...emptyForm });
+    setFormError("");
+    setModalMode("add");
   }
 
   function openEditModal(course) {
@@ -152,54 +271,158 @@ function Courses() {
       code: course.code,
       name: course.name,
       description: course.description,
-      department: course.department,
-      credits: course.credits,
-      semester: course.semester,
+      departmentId: String(course.departmentId),
+      credits: String(course.credits),
+      semester: String(course.semesterValue),
       assigned: course.assigned,
+      instructorEmail: course.instructorEmail,
     });
-    setShowModal(true);
+    setFormError("");
+    setModalMode("edit");
   }
 
-  function handleSubmit(e) {
-    e.preventDefault();
+  function closeFormModal() {
+    if (!isSaving) {
+      setModalMode(null);
+      setEditingId(null);
+      setFormError("");
+    }
+  }
 
-    const courseData = {
-      ...form,
-      code: form.code.toUpperCase(),
-      credits: Number(form.credits),
+  function updateForm(field, value) {
+    setForm((previous) => ({ ...previous, [field]: value }));
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (isSaving) {
+      return;
+    }
+
+    setFormError("");
+    const credits = Number(form.credits);
+    const semester = Number(form.semester);
+    const departmentId = Number(form.departmentId);
+
+    if (
+      !form.code.trim() ||
+      !form.name.trim() ||
+      !form.assigned.trim() ||
+      !form.departmentId
+    ) {
+      setFormError("Complete all required fields before saving.");
+      return;
+    }
+    if (!Number.isInteger(credits) || credits <= 0) {
+      setFormError("Credits must be a positive whole number.");
+      return;
+    }
+    if (!Number.isInteger(semester) || semester <= 0) {
+      setFormError("Semester must be a positive whole number.");
+      return;
+    }
+    if (
+      !activeDepartments.some((department) => department.id === departmentId)
+    ) {
+      setFormError("Select an active department.");
+      return;
+    }
+
+    const csrfToken = getCsrfToken();
+    if (!csrfToken) {
+      setFormError("Security token unavailable. Refresh the page and try again.");
+      return;
+    }
+
+    const payload = {
+      course_code: form.code.trim(),
+      title: form.name.trim(),
+      credits,
+      semester,
+      department_id: departmentId,
+      description: form.description.trim(),
+      instructor_name: form.assigned.trim(),
+      instructor_email: form.instructorEmail.trim(),
     };
 
-    if (editingId) {
-      setCourses((previous) =>
-        previous.map((course) =>
-          course.id === editingId
-            ? { ...course, ...courseData }
-            : course
-        )
+    setIsSaving(true);
+    try {
+      const response = await fetch(
+        modalMode === "edit"
+          ? `/admin/courses/${editingId}/update/`
+          : "/admin/courses/create/",
+        {
+          method: modalMode === "edit" ? "PUT" : "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify(payload),
+        }
       );
-    } else {
-      setCourses((previous) => [
-        ...previous,
-        { ...courseData, id: Date.now() },
-      ]);
-    }
+      const data = await readApiResponse(response);
+      if (data.success !== true) {
+        throw new Error(data.error || "Unable to save course.");
+      }
 
-    setShowModal(false);
-    setForm(emptyForm);
-    setEditingId(null);
+      setModalMode(null);
+      setEditingId(null);
+      setRefreshKey((previous) => previous + 1);
+    } catch (error) {
+      setFormError(error.message || "Unable to save course.");
+    } finally {
+      setIsSaving(false);
+    }
   }
 
-  function deleteCourse(id) {
+  async function deleteCourse(course) {
+    if (deletingId !== null) {
+      return;
+    }
+
     const confirmed = window.confirm(
-      "Are you sure you want to delete this course?"
+      `Delete ${course.code} — ${course.name}? This also permanently deletes its related class schedules and student enrollment records.`
     );
+    if (!confirmed) {
+      return;
+    }
 
-    if (confirmed) {
-      setCourses((previous) =>
-        previous.filter((course) => course.id !== id)
+    const csrfToken = getCsrfToken();
+    if (!csrfToken) {
+      setActionError("Security token unavailable. Refresh the page and try again.");
+      return;
+    }
+
+    setDeletingId(course.id);
+    setActionError("");
+    try {
+      const response = await fetch(
+        `/admin/courses/${course.id}/delete/`,
+        {
+          method: "DELETE",
+          credentials: "include",
+          headers: { "X-CSRFToken": csrfToken },
+        }
       );
+      const data = await readApiResponse(response);
+      if (data.success !== true) {
+        throw new Error(data.error || "Unable to delete course.");
+      }
+      setRefreshKey((previous) => previous + 1);
+    } catch (error) {
+      setActionError(error.message || "Unable to delete course.");
+    } finally {
+      setDeletingId(null);
     }
   }
+
+  const selectedCourseDepartmentIsInactive =
+    modalMode === "edit" &&
+    form.departmentId &&
+    !activeDepartments.some(
+      (department) => department.id === Number(form.departmentId)
+    );
 
   return (
     <div className="courses-page">
@@ -207,7 +430,7 @@ function Courses() {
         <div>
           <h1>Course Management</h1>
           <p>
-            {courses.length} courses across {departmentCount} departments
+            {totalCourses} courses across {departmentCount} departments
           </p>
         </div>
 
@@ -227,28 +450,60 @@ function Courses() {
             type="text"
             placeholder="Search by course name or code..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(event) => setSearch(event.target.value)}
           />
         </div>
 
         <select
           value={departmentFilter}
-          onChange={(e) => setDepartmentFilter(e.target.value)}
+          onChange={(event) => setDepartmentFilter(event.target.value)}
           aria-label="Filter by department"
+          disabled={departmentsLoading || Boolean(departmentsError)}
         >
           <option value="All">All Departments</option>
-          <option value="CSE">CSE</option>
-          <option value="EEE">EEE</option>
-          <option value="BBA">BBA</option>
-          <option value="MAT">MAT</option>
-          <option value="ENG">ENG</option>
-          <option value="BIO">BIO</option>
+          {departments.map((department) => (
+            <option key={department.id} value={String(department.id)}>
+              {department.name} ({department.code})
+              {department.status !== "active" ? " — Inactive" : ""}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={semesterFilter}
+          onChange={(event) => setSemesterFilter(event.target.value)}
+          aria-label="Filter by semester"
+        >
+          <option value="All">All Semesters</option>
+          {semesterFilterOptions.map((semester) => (
+            <option key={semester} value={String(semester)}>
+              Sem {semester}
+            </option>
+          ))}
         </select>
       </div>
 
+      {departmentsError && (
+        <div className="course-alert" role="alert">
+          <span>Unable to load departments: {departmentsError}</span>
+          <button
+            type="button"
+            onClick={() => setDepartmentRetry((previous) => previous + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="course-alert" role="alert">
+          {actionError}
+        </div>
+      )}
+
       <div className="courses-table-card">
         <div className="courses-table-title">
-          <h3>{filteredCourses.length} Courses</h3>
+          <h3>{totalCourses} Courses</h3>
         </div>
 
         <div className="courses-table-wrapper">
@@ -266,90 +521,131 @@ function Courses() {
             </thead>
 
             <tbody>
-              {filteredCourses.map((course) => (
-                <tr key={course.id}>
-                  <td>
-                    <span className="course-code">
-                      {course.code}
-                    </span>
-                  </td>
-
-                  <td className="course-name-cell">
-                    <div className="course-name">
-                      {course.name}
-                    </div>
-                    <div className="course-description">
-                      {course.description}
-                    </div>
-                  </td>
-
-                  <td>
-                    <span className="course-department">
-                      {course.department}
-                    </span>
-                  </td>
-
-                  <td className="course-credits">
-                    {course.credits} cr
-                  </td>
-
-                  <td>{course.semester}</td>
-
-                  <td className="course-assigned">
-                    {course.assigned}
-                  </td>
-
-                  <td>
-                    <div className="course-actions">
-                      <button
-                        title="Edit"
-                        onClick={() => openEditModal(course)}
-                      >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5" />
-                          <path d="m15 5 4 4M10 14l9-9 3 3-9 9-4 1z" />
-                        </svg>
-                      </button>
-
-                      <button
-                        title="Delete"
-                        onClick={() => deleteCourse(course.id)}
-                      >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v7m6-7v7" />
-                        </svg>
-                      </button>
-                    </div>
+              {coursesLoading ? (
+                <tr>
+                  <td colSpan="7" className="no-courses">
+                    Loading courses...
                   </td>
                 </tr>
-              ))}
-
-              {filteredCourses.length === 0 && (
+              ) : coursesError ? (
+                <tr>
+                  <td colSpan="7" className="no-courses" role="alert">
+                    {coursesError}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setRefreshKey((previous) => previous + 1)}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : courses.length === 0 ? (
                 <tr>
                   <td colSpan="7" className="no-courses">
                     No courses found.
                   </td>
                 </tr>
+              ) : (
+                courses.map((course) => (
+                  <tr key={course.id}>
+                    <td>
+                      <span className="course-code">{course.code}</span>
+                    </td>
+
+                    <td className="course-name-cell">
+                      <div className="course-name">{course.name}</div>
+                      <div className="course-description">
+                        {course.description}
+                      </div>
+                    </td>
+
+                    <td>
+                      <span
+                        className="course-department"
+                        title={course.department}
+                      >
+                        {course.departmentCode || course.department}
+                      </span>
+                    </td>
+
+                    <td className="course-credits">{course.credits} cr</td>
+                    <td>{course.semester}</td>
+                    <td className="course-assigned">{course.assigned}</td>
+
+                    <td>
+                      <div className="course-actions">
+                        <button
+                          type="button"
+                          title="Edit"
+                          aria-label={`Edit ${course.code}`}
+                          onClick={() => openEditModal(course)}
+                          disabled={deletingId === course.id}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M12 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5" />
+                            <path d="m15 5 4 4M10 14l9-9 3 3-9 9-4 1z" />
+                          </svg>
+                        </button>
+
+                        <button
+                          type="button"
+                          title="Details"
+                          aria-label={`Details for ${course.code}`}
+                          onClick={() => {
+                            setDetailsError("");
+                            setCourseDetails(null);
+                            setDetailsId(course.id);
+                          }}
+                          disabled={deletingId === course.id}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M12 11v5m0-8h.01" />
+                          </svg>
+                        </button>
+
+                        <button
+                          type="button"
+                          title={deletingId === course.id ? "Deleting" : "Delete"}
+                          aria-label={`Delete ${course.code}`}
+                          onClick={() => deleteCourse(course)}
+                          disabled={deletingId !== null}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v7m6-7v7" />
+                          </svg>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {showModal && (
+      {modalMode && (
         <div
           className="course-modal-overlay"
-          onClick={() => setShowModal(false)}
+          onClick={closeFormModal}
         >
           <div
             className="course-modal"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="course-form-title"
           >
             <div className="course-modal-heading">
-              <h2>{editingId ? "Edit Course" : "Add Course"}</h2>
+              <h2 id="course-form-title">
+                {modalMode === "edit" ? "Edit Course" : "Add Course"}
+              </h2>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={closeFormModal}
+                disabled={isSaving}
+                aria-label="Close course form"
               >
                 ×
               </button>
@@ -360,11 +656,11 @@ function Courses() {
                 Course Code
                 <input
                   required
+                  maxLength="20"
                   value={form.code}
-                  onChange={(e) =>
-                    setForm({ ...form, code: e.target.value })
-                  }
+                  onChange={(event) => updateForm("code", event.target.value)}
                   placeholder="e.g. CSE301"
+                  disabled={isSaving}
                 />
               </label>
 
@@ -372,11 +668,11 @@ function Courses() {
                 Course Name
                 <input
                   required
+                  maxLength="100"
                   value={form.name}
-                  onChange={(e) =>
-                    setForm({ ...form, name: e.target.value })
-                  }
+                  onChange={(event) => updateForm("name", event.target.value)}
                   placeholder="Enter course name"
+                  disabled={isSaving}
                 />
               </label>
 
@@ -384,29 +680,59 @@ function Courses() {
                 Description
                 <textarea
                   value={form.description}
-                  onChange={(e) =>
-                    setForm({ ...form, description: e.target.value })
+                  onChange={(event) =>
+                    updateForm("description", event.target.value)
                   }
                   placeholder="Enter course description"
                   rows="3"
+                  disabled={isSaving}
                 />
               </label>
 
               <label>
                 Department
                 <select
-                  value={form.department}
-                  onChange={(e) =>
-                    setForm({ ...form, department: e.target.value })
+                  required
+                  value={form.departmentId}
+                  onChange={(event) =>
+                    updateForm("departmentId", event.target.value)
+                  }
+                  disabled={
+                    isSaving ||
+                    departmentsLoading ||
+                    Boolean(departmentsError) ||
+                    activeDepartments.length === 0
                   }
                 >
-                  <option value="CSE">CSE</option>
-                  <option value="EEE">EEE</option>
-                  <option value="BBA">BBA</option>
-                  <option value="MAT">MAT</option>
-                  <option value="ENG">ENG</option>
-                  <option value="BIO">BIO</option>
+                  <option value="">
+                    {departmentsLoading
+                      ? "Loading departments..."
+                      : "Select active department"}
+                  </option>
+                  {activeDepartments.map((department) => (
+                    <option key={department.id} value={String(department.id)}>
+                      {department.name} ({department.code})
+                    </option>
+                  ))}
                 </select>
+                {selectedCourseDepartmentIsInactive && (
+                  <small className="course-field-note">
+                    The current department is inactive. Choose an active department.
+                  </small>
+                )}
+                {departmentsError && (
+                  <small className="course-field-note" role="alert">
+                    {departmentsError}{" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDepartmentRetry((previous) => previous + 1)
+                      }
+                    >
+                      Retry
+                    </button>
+                  </small>
+                )}
               </label>
 
               <label>
@@ -416,58 +742,172 @@ function Courses() {
                   type="number"
                   min="1"
                   max="10"
+                  step="1"
                   value={form.credits}
-                  onChange={(e) =>
-                    setForm({ ...form, credits: e.target.value })
-                  }
+                  onChange={(event) => updateForm("credits", event.target.value)}
+                  disabled={isSaving}
                 />
               </label>
 
               <label>
                 Semester
                 <select
+                  required
                   value={form.semester}
-                  onChange={(e) =>
-                    setForm({ ...form, semester: e.target.value })
+                  onChange={(event) =>
+                    updateForm("semester", event.target.value)
                   }
+                  disabled={isSaving}
                 >
-                  <option value="Sem 1">Sem 1</option>
-                  <option value="Sem 2">Sem 2</option>
-                  <option value="Sem 3">Sem 3</option>
-                  <option value="Sem 4">Sem 4</option>
-                  <option value="Sem 5">Sem 5</option>
-                  <option value="Sem 6">Sem 6</option>
-                  <option value="Sem 7">Sem 7</option>
-                  <option value="Sem 8">Sem 8</option>
+                  {formSemesterOptions.map((semester) => (
+                    <option key={semester} value={String(semester)}>
+                      Sem {semester}
+                    </option>
+                  ))}
                 </select>
+              </label>
+
+              <label>
+                Instructor Email
+                <input
+                  type="email"
+                  maxLength="254"
+                  value={form.instructorEmail}
+                  onChange={(event) =>
+                    updateForm("instructorEmail", event.target.value)
+                  }
+                  placeholder="name@example.com"
+                  disabled={isSaving}
+                />
               </label>
 
               <label className="course-assigned-field">
                 Assigned To
                 <input
                   required
+                  maxLength="100"
                   value={form.assigned}
-                  onChange={(e) =>
-                    setForm({ ...form, assigned: e.target.value })
+                  onChange={(event) =>
+                    updateForm("assigned", event.target.value)
                   }
                   placeholder="Enter teacher name"
+                  disabled={isSaving}
                 />
               </label>
+
+              {formError && (
+                <div className="course-modal-error" role="alert">
+                  {formError}
+                </div>
+              )}
 
               <div className="course-modal-actions">
                 <button
                   type="button"
                   className="course-cancel-btn"
-                  onClick={() => setShowModal(false)}
+                  onClick={closeFormModal}
+                  disabled={isSaving}
                 >
                   Cancel
                 </button>
 
-                <button type="submit" className="course-save-btn">
-                  {editingId ? "Save Changes" : "Add Course"}
+                <button
+                  type="submit"
+                  className="course-save-btn"
+                  disabled={isSaving || departmentsLoading || Boolean(departmentsError)}
+                >
+                  {isSaving
+                    ? "Saving..."
+                    : modalMode === "edit"
+                      ? "Save Changes"
+                      : "Add Course"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {detailsId !== null && (
+        <div
+          className="course-modal-overlay"
+          onClick={() => setDetailsId(null)}
+        >
+          <div
+            className="course-modal course-details-modal"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="course-details-title"
+          >
+            <div className="course-modal-heading">
+              <h2 id="course-details-title">Course Details</h2>
+              <button
+                type="button"
+                onClick={() => setDetailsId(null)}
+                aria-label="Close course details"
+              >
+                ×
+              </button>
+            </div>
+
+            {detailsLoading ? (
+              <p className="course-detail-status" aria-live="polite">
+                Loading course details...
+              </p>
+            ) : detailsError ? (
+              <div className="course-modal-error" role="alert">
+                {detailsError}{" "}
+                <button
+                  type="button"
+                  onClick={() => setDetailsRetry((previous) => previous + 1)}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              courseDetails && (
+                <dl className="course-details-grid">
+                  <div>
+                    <dt>Course code</dt>
+                    <dd>{courseDetails.course_code}</dd>
+                  </div>
+                  <div>
+                    <dt>Title</dt>
+                    <dd>{courseDetails.title}</dd>
+                  </div>
+                  <div>
+                    <dt>Credits</dt>
+                    <dd>{courseDetails.credits}</dd>
+                  </div>
+                  <div>
+                    <dt>Semester</dt>
+                    <dd>Sem {courseDetails.semester}</dd>
+                  </div>
+                  <div>
+                    <dt>Department</dt>
+                    <dd>
+                      {courseDetails.department_name}
+                      {courseDetails.department_code
+                        ? ` (${courseDetails.department_code})`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Instructor name</dt>
+                    <dd>{courseDetails.instructor_name}</dd>
+                  </div>
+                  <div>
+                    <dt>Instructor email</dt>
+                    <dd>{courseDetails.instructor_email || "Not provided"}</dd>
+                  </div>
+                  <div className="course-detail-description">
+                    <dt>Description</dt>
+                    <dd>{courseDetails.description || "Not provided"}</dd>
+                  </div>
+                </dl>
+              )
+            )}
           </div>
         </div>
       )}

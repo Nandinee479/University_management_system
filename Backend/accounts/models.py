@@ -11,6 +11,18 @@ class Student(models.Model):
     name = models.CharField(max_length=100)
     student_id = models.CharField(max_length=20, unique=True)
     department = models.CharField(max_length=100)
+    email = models.EmailField(blank=True, default="")
+    phone = models.CharField(max_length=20, blank=True, default="")
+    gender = models.CharField(
+        max_length=10,
+        choices=[
+            ("male", "Male"),
+            ("female", "Female"),
+            ("other", "Other"),
+        ],
+        blank=True,
+        default="",
+    )
     semester = models.PositiveIntegerField(default=1)
     status = models.CharField(
         max_length=10,

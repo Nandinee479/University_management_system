@@ -1,14 +1,16 @@
 from datetime import date
 from functools import wraps 
 import json
-from django.contrib.auth import authenticate, login
+from django.contrib.auth import authenticate, login, update_session_auth_hash
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.contrib.auth.password_validation import validate_password
 from django.db.models.deletion import ProtectedError
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from .models import Enrollment, Student, UserProfile, Teacher
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from datetime import date
 from django.db.models import Q
 from .models import Enrollment, Student, UserProfile, Teacher, Department, Course, Notice
@@ -26,6 +28,37 @@ def login_required_api(view_func):
 
 def hello(request):
     return HttpResponse("Hello, University Management System!")
+
+
+def _clean_student_optional_fields(data, partial=False):
+    cleaned_fields = {}
+    gender_choices = dict(Student._meta.get_field("gender").choices)
+
+    for field_name in ("email", "phone", "gender"):
+        if partial and field_name not in data:
+            continue
+
+        value = data.get(field_name, "")
+        if not isinstance(value, str):
+            return None, f"{field_name.capitalize()} must be a string"
+
+        value = value.strip()
+        if field_name == "gender" and value and value not in gender_choices:
+            return None, "Invalid gender"
+
+        try:
+            value = Student._meta.get_field(field_name).clean(value, None)
+        except ValidationError:
+            if field_name == "email":
+                return None, "Invalid email address"
+            if field_name == "phone":
+                return None, "Phone number must be 20 characters or fewer"
+            return None, f"Invalid {field_name}"
+
+        cleaned_fields[field_name] = value
+
+    return cleaned_fields, None
+
 
 @login_required_api
 def student_info(request):
@@ -55,6 +88,9 @@ def student_info(request):
             'department': student.department,
             'semester': student.semester,
             'status': student.status,
+            'email': student.email,
+            'phone': student.phone,
+            'gender': student.gender,
             'courses': list(
                 Enrollment.objects.filter(student=student)
                 .values_list('course__title', flat=True)
@@ -106,6 +142,9 @@ def student_detail(request, student_id):
         'department': student.department,
         'semester': student.semester,
         'status': student.status,
+        'email': student.email,
+        'phone': student.phone,
+        'gender': student.gender,
     }
 
     return JsonResponse(data)
@@ -136,6 +175,10 @@ def create_student(request):
                 )
         status = data.get('status', 'active')
 
+        optional_fields, validation_error = _clean_student_optional_fields(data)
+        if validation_error:
+            return JsonResponse({'error': validation_error}, status=400)
+
         if not all([name, student_id, department, semester]):
             return JsonResponse(
                 {'error': 'All required fields must be provided'},
@@ -165,7 +208,8 @@ def create_student(request):
             student_id=student_id,
             department=department,
             semester=semester,
-            status=status
+            status=status,
+            **optional_fields
         )
 
         return JsonResponse({
@@ -236,6 +280,13 @@ def update_student(request, student_id):
 
     try:
         data = json.loads(request.body)
+        optional_fields, validation_error = _clean_student_optional_fields(
+            data,
+            partial=True,
+        )
+        if validation_error:
+            return JsonResponse({'error': validation_error}, status=400)
+
         name = data.get('name')
         department = data.get('department')
         semester = data.get('semester')
@@ -262,6 +313,8 @@ def update_student(request, student_id):
             if status not in dict(Student.STATUS_CHOICES):
                 return JsonResponse({'error': 'Invalid student status'}, status=400)
             student.status = status
+        for field_name, value in optional_fields.items():
+            setattr(student, field_name, value)
 
         student.save()
         return JsonResponse({
@@ -819,6 +872,232 @@ def all_teachers(request):
         "teachers": teacher_list
     })
 
+
+@csrf_exempt
+@role_required("admin")
+def create_teacher(request):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "Invalid JSON data"}, status=400)
+
+    if not isinstance(data, dict):
+        return JsonResponse({"error": "JSON data must be an object"}, status=400)
+
+    required_fields = (
+        "username",
+        "email",
+        "full_name",
+        "phone",
+        "gender",
+        "department",
+        "designation",
+        "qualification",
+    )
+    cleaned = {}
+
+    for field_name in required_fields:
+        if field_name not in data:
+            return JsonResponse(
+                {"error": f"{field_name} is required"},
+                status=400
+            )
+        value = data[field_name]
+        if not isinstance(value, str):
+            return JsonResponse(
+                {"error": f"{field_name} must be a string"},
+                status=400
+            )
+
+        value = value.strip()
+        if not value:
+            return JsonResponse(
+                {"error": f"{field_name} is required"},
+                status=400
+            )
+
+        if (
+            field_name == "gender"
+            and value not in dict(Teacher.GENDER_CHOICES)
+        ):
+            return JsonResponse({"error": "Invalid gender"}, status=400)
+
+        model = User if field_name == "username" else Teacher
+        try:
+            cleaned[field_name] = model._meta.get_field(field_name).clean(
+                value,
+                None,
+            )
+        except ValidationError as error:
+            return JsonResponse(
+                {"error": f"{field_name}: {' '.join(error.messages)}"},
+                status=400
+            )
+
+    if "password" not in data:
+        return JsonResponse({"error": "password is required"}, status=400)
+    password = data["password"]
+    if not isinstance(password, str):
+        return JsonResponse({"error": "password must be a string"}, status=400)
+    if not password:
+        return JsonResponse({"error": "password is required"}, status=400)
+
+    try:
+        validate_password(
+            password,
+            user=User(
+                username=cleaned["username"],
+                email=cleaned["email"],
+            ),
+        )
+    except ValidationError as error:
+        return JsonResponse(
+            {"error": f"Password is invalid: {' '.join(error.messages)}"},
+            status=400
+        )
+
+    for field_name in ("employee_id",):
+        value = data.get(field_name, "")
+        if not isinstance(value, str):
+            return JsonResponse(
+                {"error": f"{field_name} must be a string"},
+                status=400
+            )
+        try:
+            cleaned[field_name] = Teacher._meta.get_field(field_name).clean(
+                value.strip(),
+                None,
+            ) or None
+        except ValidationError as error:
+            return JsonResponse(
+                {"error": f"{field_name}: {' '.join(error.messages)}"},
+                status=400
+            )
+
+    for field_name in ("date_of_birth", "join_date"):
+        value = data.get(field_name, "")
+        if value is None or value == "":
+            cleaned[field_name] = None
+            continue
+        if not isinstance(value, str):
+            return JsonResponse(
+                {"error": f"{field_name} must be a string"},
+                status=400
+            )
+
+        value = value.strip()
+        if not value:
+            cleaned[field_name] = None
+            continue
+        try:
+            parsed_date = date.fromisoformat(value)
+        except ValueError:
+            return JsonResponse(
+                {"error": f"{field_name} must use YYYY-MM-DD format"},
+                status=400
+            )
+        if parsed_date.isoformat() != value:
+            return JsonResponse(
+                {"error": f"{field_name} must use YYYY-MM-DD format"},
+                status=400
+            )
+        cleaned[field_name] = parsed_date
+
+    gender_choices = dict(Teacher.GENDER_CHOICES)
+    if cleaned["gender"] not in gender_choices:
+        return JsonResponse({"error": "Invalid gender"}, status=400)
+
+    status = data.get("status", "active")
+    if not isinstance(status, str):
+        return JsonResponse({"error": "status must be a string"}, status=400)
+    status = status.strip().lower()
+    if status not in dict(Teacher.STATUS_CHOICES):
+        return JsonResponse({"error": "Invalid status"}, status=400)
+    cleaned["status"] = status
+
+    experience = data.get("experience", 0)
+    if isinstance(experience, bool) or not isinstance(experience, (int, str)):
+        return JsonResponse(
+            {"error": "Experience must be a non-negative integer"},
+            status=400
+        )
+    try:
+        experience = int(experience)
+        if experience < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return JsonResponse(
+            {"error": "Experience must be a non-negative integer"},
+            status=400
+        )
+    cleaned["experience"] = experience
+
+    username = cleaned["username"]
+    email = cleaned["email"]
+    employee_id = cleaned["employee_id"]
+
+    if User.objects.filter(username=username).exists():
+        return JsonResponse({"error": "Username already exists"}, status=400)
+    if (
+        User.objects.filter(email__iexact=email).exists()
+        or Teacher.objects.filter(email__iexact=email).exists()
+    ):
+        return JsonResponse({"error": "Email already exists"}, status=400)
+    if employee_id and Teacher.objects.filter(employee_id=employee_id).exists():
+        return JsonResponse(
+            {"error": "Employee ID already exists"},
+            status=400
+        )
+
+    try:
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username,
+                email=email,
+                password=password,
+            )
+            UserProfile.objects.create(
+                user=user,
+                role="teacher",
+                status="approved",
+            )
+            teacher = Teacher.objects.create(
+                user=user,
+                full_name=cleaned["full_name"],
+                email=email,
+                phone=cleaned["phone"],
+                date_of_birth=cleaned["date_of_birth"],
+                gender=cleaned["gender"],
+                employee_id=employee_id,
+                department=cleaned["department"],
+                designation=cleaned["designation"],
+                qualification=cleaned["qualification"],
+                experience=experience,
+                join_date=cleaned["join_date"],
+                status=status,
+            )
+    except IntegrityError:
+        return JsonResponse(
+            {"error": "Username, email, or employee ID already exists"},
+            status=400
+        )
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Teacher created successfully",
+            "username": teacher.user.username,
+        },
+        status=201
+    )
+
+
 @role_required("admin")
 def search_teachers(request):
     if request.method != "GET":
@@ -841,7 +1120,10 @@ def search_teachers(request):
         teachers = teachers.filter(
             Q(full_name__icontains=search) |
             Q(email__icontains=search) |
-            Q(employee_id__icontains=search)
+            Q(user__username__icontains=search) |
+            Q(employee_id__icontains=search) |
+            Q(department__icontains=search) |
+            Q(designation__icontains=search)
         )
 
     if department:
@@ -864,9 +1146,15 @@ def search_teachers(request):
             "username": teacher.user.username,
             "full_name": teacher.full_name,
             "email": teacher.email,
+            "phone": teacher.phone,
+            "date_of_birth": teacher.date_of_birth,
+            "gender": teacher.gender,
             "employee_id": teacher.employee_id,
             "department": teacher.department,
             "designation": teacher.designation,
+            "qualification": teacher.qualification,
+            "experience": teacher.experience,
+            "join_date": teacher.join_date,
             "status": teacher.status,
         })
 
@@ -1021,6 +1309,78 @@ def delete_teacher(request, username):
         "message": "Teacher deleted successfully",
         "username": username
     })
+
+
+@csrf_exempt
+@role_required("teacher")
+def change_teacher_password(request):
+    if request.method != "POST":
+        return JsonResponse(
+            {"error": "Only POST method is allowed"},
+            status=405
+        )
+
+    try:
+        profile = request.user.userprofile
+    except UserProfile.DoesNotExist:
+        return JsonResponse({"error": "Teacher profile not found"}, status=403)
+    if profile.role != "teacher" or profile.status != "approved":
+        return JsonResponse({"error": "Permission denied"}, status=403)
+
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid JSON data"}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({"error": "JSON data must be an object"}, status=400)
+
+    password_fields = (
+        "current_password",
+        "new_password",
+        "confirm_password",
+    )
+    for field_name in password_fields:
+        if field_name not in data:
+            return JsonResponse(
+                {"error": f"{field_name} is required"},
+                status=400
+            )
+        value = data[field_name]
+        if not isinstance(value, str):
+            return JsonResponse(
+                {"error": f"{field_name} must be a string"},
+                status=400
+            )
+        if not value:
+            return JsonResponse(
+                {"error": f"{field_name} is required"},
+                status=400
+            )
+
+    current_password = data["current_password"]
+    new_password = data["new_password"]
+    if not request.user.check_password(current_password):
+        return JsonResponse({"error": "Current password is incorrect"}, status=400)
+    if new_password != data["confirm_password"]:
+        return JsonResponse({"error": "New passwords do not match"}, status=400)
+
+    try:
+        validate_password(new_password, user=request.user)
+    except ValidationError as error:
+        return JsonResponse(
+            {"error": f"New password is invalid: {' '.join(error.messages)}"},
+            status=400
+        )
+
+    request.user.set_password(new_password)
+    request.user.save(update_fields=["password"])
+    update_session_auth_hash(request, request.user)
+
+    return JsonResponse({
+        "success": True,
+        "message": "Password changed successfully",
+    })
+
 
 @csrf_exempt
 @role_required("admin")
@@ -1222,27 +1582,62 @@ def create_department(request):
 
     try:
         data = json.loads(request.body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse(
             {"error": "Invalid JSON data"},
             status=400
         )
 
+    if not isinstance(data, dict):
+        return JsonResponse(
+            {"error": "JSON data must be an object"},
+            status=400
+        )
+
+    cleaned = {}
     for field in ("name", "code", "description", "head_of_department"):
-        if not isinstance(data.get(field, ""), str):
+        value = data.get(field, "")
+        if not isinstance(value, str):
             return JsonResponse(
                 {"error": f"{field} must be a string"},
                 status=400
             )
 
-    name = data.get("name", "").strip()
-    code = data.get("code", "").strip().upper()
-    description = data.get("description", "").strip()
-    head_of_department = data.get("head_of_department", "").strip()
+        value = value.strip()
+        if field == "code":
+            value = value.upper()
+        max_length = Department._meta.get_field(field).max_length
+        if max_length and len(value) > max_length:
+            return JsonResponse(
+                {"error": f"{field} must be {max_length} characters or fewer"},
+                status=400
+            )
+        cleaned[field] = value
+
+    name = cleaned["name"]
+    code = cleaned["code"]
+    description = cleaned["description"]
+    head_of_department = cleaned["head_of_department"]
 
     if not name or not code:
         return JsonResponse(
             {"error": "Department name and code are required"},
+            status=400
+        )
+
+    status = data.get("status", "active")
+    if not isinstance(status, str):
+        return JsonResponse({"error": "status must be a string"}, status=400)
+    status = status.strip().lower()
+    status_max_length = Department._meta.get_field("status").max_length
+    if len(status) > status_max_length:
+        return JsonResponse(
+            {"error": f"status must be {status_max_length} characters or fewer"},
+            status=400
+        )
+    if status not in dict(Department._meta.get_field("status").choices):
+        return JsonResponse(
+            {"error": "Status must be active or inactive"},
             status=400
         )
 
@@ -1262,7 +1657,8 @@ def create_department(request):
         name=name,
         code=code,
         description=description,
-        head_of_department=head_of_department
+        head_of_department=head_of_department,
+        status=status,
     )
 
     return JsonResponse({
@@ -1345,7 +1741,154 @@ def all_departments(request):
     })
 
 
+def _course_error(field, message, status=400):
+    payload = {"error": message}
+    if field:
+        payload["field"] = field
+    return JsonResponse(payload, status=status)
+
+
+def _parse_course_json(request):
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, _course_error(None, "Invalid JSON data")
+
+    if not isinstance(data, dict):
+        return None, _course_error(None, "JSON data must be an object")
+
+    return data, None
+
+
+def _validate_course_data(data, partial=False):
+    allowed_fields = {
+        "course_code",
+        "title",
+        "credits",
+        "semester",
+        "department_id",
+        "description",
+        "instructor_name",
+        "instructor_email",
+    }
+    required_fields = {
+        "course_code",
+        "title",
+        "credits",
+        "semester",
+        "department_id",
+        "instructor_name",
+    }
+    string_fields = {
+        "course_code",
+        "title",
+        "description",
+        "instructor_name",
+        "instructor_email",
+    }
+
+    unknown_fields = set(data) - allowed_fields
+    if unknown_fields:
+        field = sorted(unknown_fields)[0]
+        return None, _course_error(field, "Unsupported field")
+
+    if partial and not data:
+        return None, _course_error(None, "At least one field must be provided")
+
+    cleaned = {}
+    field_order = (
+        "course_code",
+        "title",
+        "credits",
+        "semester",
+        "department_id",
+        "description",
+        "instructor_name",
+        "instructor_email",
+    )
+    for field in field_order:
+        if field not in data:
+            if not partial and field in required_fields:
+                return None, _course_error(field, "This field is required")
+            if not partial and field in {"description", "instructor_email"}:
+                cleaned[field] = ""
+            continue
+
+        value = data[field]
+        if field in string_fields:
+            if not isinstance(value, str):
+                return None, _course_error(field, "Must be a string")
+
+            value = value.strip()
+            if field == "course_code":
+                value = value.upper()
+
+            if field in required_fields and not value:
+                return None, _course_error(field, "This field cannot be empty")
+
+            model_field = Course._meta.get_field(field)
+            max_length = model_field.max_length
+            if max_length and len(value) > max_length:
+                return None, _course_error(
+                    field,
+                    f"Must be {max_length} characters or fewer",
+                )
+
+            if field == "instructor_email":
+                try:
+                    value = model_field.clean(value, None)
+                except ValidationError:
+                    return None, _course_error(field, "Enter a valid email address")
+
+            cleaned[field] = value
+            continue
+
+        if field in {"credits", "semester", "department_id"}:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return None, _course_error(field, "Must be an integer")
+            if value <= 0:
+                return None, _course_error(field, "Must be a positive integer")
+            if field in {"credits", "semester"}:
+                try:
+                    value = Course._meta.get_field(field).clean(value, None)
+                except ValidationError:
+                    return None, _course_error(
+                        field,
+                        "Must be a valid positive integer",
+                    )
+            cleaned[field] = value
+
+    return cleaned, None
+
+
+def _serialize_course(course):
+    return {
+        "id": course.id,
+        "course_code": course.course_code,
+        "title": course.title,
+        "credits": course.credits,
+        "semester": course.semester,
+        "department_id": course.department_id,
+        "department_name": course.department.name,
+        "department_code": course.department.code,
+        "description": course.description,
+        "instructor_name": course.instructor_name,
+        "instructor_email": course.instructor_email,
+    }
+
+
+def _get_active_course_department(department_id):
+    try:
+        return Department.objects.get(id=department_id, status="active"), None
+    except Department.DoesNotExist:
+        return None, _course_error(
+            "department_id",
+            "Select an existing active department",
+        )
+
+
 @role_required("admin")
+@ensure_csrf_cookie
 def all_courses(request):
     if request.method != "GET":
         return JsonResponse(
@@ -1357,22 +1900,7 @@ def all_courses(request):
         "department"
     ).all().order_by("course_code")
 
-    course_list = []
-
-    for course in courses:
-        course_list.append({
-            "id": course.id,
-            "course_code": course.course_code,
-            "title": course.title,
-            "credits": course.credits,
-            "semester": course.semester,
-            "department_id": course.department.id,
-            "department_name": course.department.name,
-            "department_code": course.department.code,
-            "description": course.description,
-            "instructor_name": course.instructor_name,
-            "instructor_email": course.instructor_email
-        })
+    course_list = [_serialize_course(course) for course in courses]
 
     return JsonResponse({
         "success": True,
@@ -1402,23 +1930,10 @@ def course_details(request, course_id):
 
     return JsonResponse({
         "success": True,
-        "course": {
-            "id": course.id,
-            "course_code": course.course_code,
-            "title": course.title,
-            "credits": course.credits,
-            "semester": course.semester,
-            "department_id": course.department.id,
-            "department_name": course.department.name,
-            "department_code": course.department.code,
-            "description": course.description,
-            "instructor_name": course.instructor_name,
-            "instructor_email": course.instructor_email
-        }
+        "course": _serialize_course(course),
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def update_course(request, course_id):
     if request.method != "PUT":
@@ -1427,134 +1942,58 @@ def update_course(request, course_id):
             status=405
         )
 
-    course = get_object_or_404(Course, id=course_id)
+    course = get_object_or_404(
+        Course.objects.select_related("department"),
+        id=course_id,
+    )
+    data, error = _parse_course_json(request)
+    if error:
+        return error
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return JsonResponse(
-            {"error": "Invalid JSON data"},
-            status=400
+    cleaned, error = _validate_course_data(data, partial=True)
+    if error:
+        return error
+
+    if "course_code" in cleaned and Course.objects.filter(
+        course_code=cleaned["course_code"]
+    ).exclude(id=course_id).exists():
+        return _course_error("course_code", "Course code already exists")
+
+    department = None
+    if "department_id" in cleaned:
+        department, error = _get_active_course_department(
+            cleaned["department_id"]
         )
+        if error:
+            return error
 
-    if "course_code" in data:
-        course_code = data["course_code"].strip().upper()
-
-        if not course_code:
-            return JsonResponse(
-                {"error": "Course code cannot be empty"},
-                status=400
-            )
-
-        if Course.objects.filter(
-            course_code=course_code
-        ).exclude(id=course_id).exists():
-            return JsonResponse(
-                {"error": "Course code already exists"},
-                status=400
-            )
-
-        course.course_code = course_code
-
-    if "title" in data:
-        title = data["title"].strip()
-
-        if not title:
-            return JsonResponse(
-                {"error": "Course title cannot be empty"},
-                status=400
-            )
-
-        course.title = title
-
-    if "credits" in data:
-        credits = data["credits"]
-
-        if (
-            isinstance(credits, bool)
-            or not isinstance(credits, int)
-            or credits <= 0
-        ):
-            return JsonResponse(
-                {"error": "Credits must be a positive integer"},
-                status=400
-            )
-
-        course.credits = credits
-
-    if "semester" in data:
-        semester = data["semester"]
-
-        if (
-            isinstance(semester, bool)
-            or not isinstance(semester, int)
-            or semester <= 0
-        ):
-            return JsonResponse(
-                {"error": "Semester must be a positive integer"},
-                status=400
-            )
-
-        course.semester = semester
-
-    if "department_id" in data:
-        try:
-            department_id = int(data["department_id"])
-
-            if department_id <= 0:
-                raise ValueError
-
-            department = Department.objects.get(
-                id=department_id,
-                status="active"
-            )
-
-        except (ValueError, TypeError, Department.DoesNotExist):
-            return JsonResponse(
-                {"error": "Active department not found"},
-                status=404
-            )
-
+    for field in (
+        "course_code",
+        "title",
+        "credits",
+        "semester",
+        "description",
+        "instructor_name",
+        "instructor_email",
+    ):
+        if field in cleaned:
+            setattr(course, field, cleaned[field])
+    if department is not None:
         course.department = department
 
-    if "description" in data:
-        course.description = data["description"].strip()
-
-    if "instructor_name" in data:
-        instructor_name = data["instructor_name"].strip()
-
-        if not instructor_name:
-            return JsonResponse(
-                {"error": "Instructor name cannot be empty"},
-                status=400
-            )
-
-        course.instructor_name = instructor_name
-
-    if "instructor_email" in data:
-        course.instructor_email = data["instructor_email"].strip()
-
-    course.save()
+    try:
+        with transaction.atomic():
+            course.save()
+    except IntegrityError:
+        return _course_error("course_code", "Course code already exists")
 
     return JsonResponse({
         "success": True,
         "message": "Course updated successfully",
-        "course": {
-            "id": course.id,
-            "course_code": course.course_code,
-            "title": course.title,
-            "credits": course.credits,
-            "semester": course.semester,
-            "department_id": course.department.id,
-            "department_name": course.department.name,
-            "description": course.description,
-            "instructor_name": course.instructor_name,
-            "instructor_email": course.instructor_email
-        }
+        "course": _serialize_course(course),
     })
 
 
-@csrf_exempt
 @role_required("admin")
 def delete_course(request, course_id):
     if request.method != "DELETE":
@@ -1661,7 +2100,7 @@ def update_department(request, department_id):
 
     try:
         data = json.loads(request.body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse(
             {"error": "Invalid JSON data"},
             status=400
@@ -1673,67 +2112,70 @@ def update_department(request, department_id):
             status=400
         )
 
+    updates = {}
     for field in ("name", "code", "description", "head_of_department", "status"):
-        if field in data and not isinstance(data[field], str):
+        if field not in data:
+            continue
+        if not isinstance(data[field], str):
             return JsonResponse(
                 {"error": f"{field} must be a string"},
                 status=400
             )
+        value = data[field].strip()
+        if field == "code":
+            value = value.upper()
+        elif field == "status":
+            value = value.lower()
 
-    if "name" in data:
-        name = data["name"].strip()
+        max_length = Department._meta.get_field(field).max_length
+        if max_length and len(value) > max_length:
+            return JsonResponse(
+                {"error": f"{field} must be {max_length} characters or fewer"},
+                status=400
+            )
+        updates[field] = value
 
-        if not name:
+    if "name" in updates:
+        if not updates["name"]:
             return JsonResponse(
                 {"error": "Department name cannot be empty"},
                 status=400
             )
 
         if Department.objects.filter(
-            name__iexact=name
+            name__iexact=updates["name"]
         ).exclude(id=department.id).exists():
             return JsonResponse(
                 {"error": "Department name already exists"},
                 status=400
             )
 
-        department.name = name
-
-    if "code" in data:
-        code = data["code"].strip().upper()
-
-        if not code:
+    if "code" in updates:
+        if not updates["code"]:
             return JsonResponse(
                 {"error": "Department code cannot be empty"},
                 status=400
             )
 
         if Department.objects.filter(
-            code__iexact=code
+            code__iexact=updates["code"]
         ).exclude(id=department.id).exists():
             return JsonResponse(
                 {"error": "Department code already exists"},
                 status=400
             )
 
-        department.code = code
-
-    if "description" in data:
-        department.description = data["description"].strip()
-
-    if "head_of_department" in data:
-        department.head_of_department = data["head_of_department"].strip()
-
-    if "status" in data:
-        status = data["status"].strip().lower()
-
-        if status not in ["active", "inactive"]:
+    if "status" in updates:
+        if updates["status"] not in dict(
+            Department._meta.get_field("status").choices
+        ):
             return JsonResponse(
                 {"error": "Status must be active or inactive"},
                 status=400
             )
 
-        department.status = status
+    for field, value in updates.items():
+        setattr(department, field, value)
 
     department.save()
 
@@ -1886,8 +2328,10 @@ def search_departments(request):
             "id": department.id,
             "name": department.name,
             "code": department.code,
+            "description": department.description,
             "head_of_department": department.head_of_department,
-            "status": department.status
+            "status": department.status,
+            "created_at": department.created_at,
         })
 
     return JsonResponse({
@@ -1931,7 +2375,6 @@ def test_search_departments(request):
         </script>
     """)
 
-@csrf_exempt
 @role_required("admin")
 def create_course(request):
     if request.method != "POST":
@@ -1940,99 +2383,46 @@ def create_course(request):
             status=405
         )
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return JsonResponse(
-            {"error": "Invalid JSON data"},
-            status=400
-        )
+    data, error = _parse_course_json(request)
+    if error:
+        return error
 
-    course_code = data.get("course_code", "").strip().upper()
-    title = data.get("title", "").strip()
-    credits = data.get("credits")
-    semester = data.get("semester")
-    department_id = data.get("department_id")
-    description = data.get("description", "").strip()
-    instructor_name = data.get("instructor_name", "").strip()
-    instructor_email = data.get("instructor_email", "").strip()
+    cleaned, error = _validate_course_data(data)
+    if error:
+        return error
 
-    if not all([
-        course_code,
-        title,
-        credits is not None,
-        semester is not None,
-        department_id,
-        instructor_name
-    ]):
-        return JsonResponse(
-            {"error": "All required fields must be provided"},
-            status=400
-        )
+    if Course.objects.filter(course_code=cleaned["course_code"]).exists():
+        return _course_error("course_code", "Course code already exists")
 
-    if (
-        isinstance(credits, bool)
-        or not isinstance(credits, int)
-        or credits <= 0
-    ):
-        return JsonResponse(
-            {"error": "Credits must be a positive integer"},
-            status=400
-        )
-
-    if (
-        isinstance(semester, bool)
-        or not isinstance(semester, int)
-        or semester <= 0
-    ):
-        return JsonResponse(
-            {"error": "Semester must be a positive integer"},
-            status=400
-        )
-
-    try:
-        department = Department.objects.get(
-            id=department_id,
-            status="active"
-        )
-    except (Department.DoesNotExist, ValueError, TypeError):
-        return JsonResponse(
-            {"error": "Active department not found"},
-            status=404
-        )
-
-    if Course.objects.filter(course_code=course_code).exists():
-        return JsonResponse(
-            {"error": "Course code already exists"},
-            status=400
-        )
-
-    course = Course.objects.create(
-        course_code=course_code,
-        title=title,
-        credits=credits,
-        semester=semester,
-        department=department,
-        description=description,
-        instructor_name=instructor_name,
-        instructor_email=instructor_email
+    department, error = _get_active_course_department(
+        cleaned["department_id"]
     )
+    if error:
+        return error
+
+    course = Course(
+        course_code=cleaned["course_code"],
+        title=cleaned["title"],
+        credits=cleaned["credits"],
+        semester=cleaned["semester"],
+        department=department,
+        description=cleaned["description"],
+        instructor_name=cleaned["instructor_name"],
+        instructor_email=cleaned["instructor_email"],
+    )
+    try:
+        with transaction.atomic():
+            course.save()
+    except IntegrityError:
+        return _course_error("course_code", "Course code already exists")
 
     return JsonResponse({
         "success": True,
         "message": "Course created successfully",
-        "course": {
-            "id": course.id,
-            "course_code": course.course_code,
-            "title": course.title,
-            "credits": course.credits,
-            "semester": course.semester,
-            "department": course.department.name,
-            "instructor_name": course.instructor_name,
-            "instructor_email": course.instructor_email
-        }
+        "course": _serialize_course(course),
     }, status=201)
 
+@ensure_csrf_cookie
 def test_create_course(request):
     return HttpResponse("""
         <h2>Create Course Test</h2>
@@ -2051,6 +2441,14 @@ def test_create_course(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             function createCourse() {
                 const data = {
                     course_code: document.getElementById("course_code").value,
@@ -2066,7 +2464,8 @@ def test_create_course(request):
                 fetch("/admin/courses/create/", {
                     method: "POST",
                     headers: {
-                        "Content-Type": "application/json"
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": getCsrfToken()
                     },
                     body: JSON.stringify(data)
                 })
@@ -2082,6 +2481,7 @@ def test_create_course(request):
         </script>
     """)
 
+@ensure_csrf_cookie
 def test_update_course(request):
     return HttpResponse("""
         <h2>Update Course Test</h2>
@@ -2100,6 +2500,14 @@ def test_update_course(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             function updateCourse() {
                 const courseId = document.getElementById("course_id").value;
 
@@ -2118,7 +2526,8 @@ def test_update_course(request):
                 fetch(`/admin/courses/${courseId}/update/`, {
                     method: "PUT",
                     headers: {
-                        "Content-Type": "application/json"
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": getCsrfToken()
                     },
                     body: JSON.stringify(data)
                 })
@@ -2134,6 +2543,7 @@ def test_update_course(request):
         </script>
     """)
 
+@ensure_csrf_cookie
 def test_delete_course(request):
     return HttpResponse("""
         <h2>Delete Course Test</h2>
@@ -2144,13 +2554,24 @@ def test_delete_course(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             async function deleteCourse() {
                 const courseId = document.getElementById("course_id").value;
 
                 const response = await fetch(
                     `/admin/courses/${courseId}/delete/`,
                     {
-                        method: "DELETE"
+                        method: "DELETE",
+                        headers: {
+                            "X-CSRFToken": getCsrfToken()
+                        }
                     }
                 );
 
@@ -2175,6 +2596,37 @@ def search_courses(request):
     department = request.GET.get("department", "").strip()
     semester = request.GET.get("semester", "").strip()
 
+    department_id = None
+    if department:
+        if not department.isascii() or not department.isdecimal():
+            return _course_error("department", "Must be a valid department ID")
+        try:
+            department_id = int(department)
+        except ValueError:
+            return _course_error("department", "Must be a valid department ID")
+        if department_id <= 0 or not Department.objects.filter(
+            id=department_id
+        ).exists():
+            return _course_error("department", "Department not found")
+
+    semester_number = None
+    if semester:
+        if not semester.isascii() or not semester.isdecimal():
+            return _course_error("semester", "Must be a positive integer")
+        try:
+            semester_number = int(semester)
+        except ValueError:
+            return _course_error("semester", "Must be a positive integer")
+        if semester_number <= 0:
+            return _course_error("semester", "Must be a positive integer")
+        try:
+            semester_number = Course._meta.get_field("semester").clean(
+                semester_number,
+                None,
+            )
+        except ValidationError:
+            return _course_error("semester", "Must be a valid positive integer")
+
     if search:
         courses = courses.filter(
             Q(course_code__icontains=search) |
@@ -2183,24 +2635,16 @@ def search_courses(request):
             Q(instructor_name__icontains=search)
         )
 
-    if department:
-        courses = courses.filter(department__id=department)
+    if department_id is not None:
+        courses = courses.filter(department__id=department_id)
 
-    if semester:
-        courses = courses.filter(semester=semester)
+    if semester_number is not None:
+        courses = courses.filter(semester=semester_number)
 
-    course_list = []
-
-    for course in courses.order_by("course_code"):
-        course_list.append({
-            "id": course.id,
-            "course_code": course.course_code,
-            "title": course.title,
-            "credits": course.credits,
-            "semester": course.semester,
-            "department_name": course.department.name,
-            "instructor_name": course.instructor_name
-        })
+    course_list = [
+        _serialize_course(course)
+        for course in courses.order_by("course_code")
+    ]
 
     return JsonResponse({
         "success": True,
@@ -2243,7 +2687,74 @@ def test_search_courses(request):
         </script>
     """)
 
-@csrf_exempt
+def _notice_error(field, message, status=400):
+    payload = {"error": message}
+    if field:
+        payload["field"] = field
+    return JsonResponse(payload, status=status)
+
+
+def _parse_notice_json(request):
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, _notice_error(None, "Invalid JSON data")
+
+    if not isinstance(data, dict):
+        return None, _notice_error(None, "JSON data must be an object")
+
+    return data, None
+
+
+def _validate_notice_payload(data, partial=False):
+    allowed_fields = {"title", "message"}
+    unknown_fields = set(data) - allowed_fields
+    if unknown_fields:
+        field = sorted(unknown_fields)[0]
+        return None, _notice_error(field, "Unsupported field")
+
+    if partial and not data:
+        return None, _notice_error(None, "At least one field is required")
+
+    cleaned = {}
+    for field in ("title", "message"):
+        if field not in data:
+            if not partial:
+                return None, _notice_error(field, "This field is required")
+            continue
+
+        value = data[field]
+        if not isinstance(value, str):
+            return None, _notice_error(field, "Must be a string")
+
+        value = value.strip()
+        if not value:
+            return None, _notice_error(field, "This field cannot be empty")
+
+        if field == "title" and len(value) > Notice._meta.get_field(
+            "title"
+        ).max_length:
+            return None, _notice_error(
+                field,
+                "Must be 200 characters or fewer",
+            )
+
+        cleaned[field] = value
+
+    return cleaned, None
+
+
+def _serialize_notice(notice):
+    return {
+        "id": notice.id,
+        "title": notice.title,
+        "message": notice.message,
+        "created_by": notice.created_by.username,
+        "created_at": notice.created_at,
+        "updated_at": notice.updated_at,
+    }
+
+
 @role_required("admin")
 def create_notice(request):
     if request.method != "POST":
@@ -2252,40 +2763,28 @@ def create_notice(request):
             status=405
         )
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return JsonResponse(
-            {"error": "Invalid JSON data"},
-            status=400
-        )
+    data, error = _parse_notice_json(request)
+    if error:
+        return error
 
-    title = data.get("title", "").strip()
-    message = data.get("message", "").strip()
-
-    if not title or not message:
-        return JsonResponse(
-            {"error": "Title and message are required"},
-            status=400
-        )
+    cleaned, error = _validate_notice_payload(data)
+    if error:
+        return error
 
     notice = Notice.objects.create(
-        title=title,
-        message=message,
+        title=cleaned["title"],
+        message=cleaned["message"],
         created_by=request.user
     )
 
     return JsonResponse({
         "success": True,
         "message": "Notice created successfully",
-        "notice": {
-            "id": notice.id,
-            "title": notice.title,
-            "message": notice.message,
-            "created_by": notice.created_by.username,
-            "created_at": notice.created_at
-        }
+        "notice": _serialize_notice(notice),
     }, status=201)
+
+
+@ensure_csrf_cookie
 def test_create_notice(request):
     return HttpResponse("""
         <h2>Create Notice Test</h2>
@@ -2300,6 +2799,14 @@ def test_create_notice(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             async function createNotice() {
                 const title = document.getElementById("title").value;
                 const message = document.getElementById("message").value;
@@ -2307,7 +2814,8 @@ def test_create_notice(request):
                 const response = await fetch("/admin/notices/create/", {
                     method: "POST",
                     headers: {
-                        "Content-Type": "application/json"
+                        "Content-Type": "application/json",
+                        "X-CSRFToken": getCsrfToken()
                     },
                     body: JSON.stringify({title, message})
                 });
@@ -2320,6 +2828,7 @@ def test_create_notice(request):
         </script>
     """)
 @role_required("admin")
+@ensure_csrf_cookie
 def all_notices(request):
     if request.method != "GET":
         return JsonResponse(
@@ -2331,17 +2840,7 @@ def all_notices(request):
         "created_by"
     ).all().order_by("-created_at")
 
-    notice_list = []
-
-    for notice in notices:
-        notice_list.append({
-            "id": notice.id,
-            "title": notice.title,
-            "message": notice.message,
-            "created_by": notice.created_by.username,
-            "created_at": notice.created_at,
-            "updated_at": notice.updated_at
-        })
+    notice_list = [_serialize_notice(notice) for notice in notices]
 
     return JsonResponse({
         "success": True,
@@ -2386,14 +2885,7 @@ def notice_details(request, notice_id):
 
     return JsonResponse({
         "success": True,
-        "notice": {
-            "id": notice.id,
-            "title": notice.title,
-            "message": notice.message,
-            "created_by": notice.created_by.username,
-            "created_at": notice.created_at,
-            "updated_at": notice.updated_at
-        }
+        "notice": _serialize_notice(notice),
     })
 def test_notice_details(request):
     return HttpResponse("""
@@ -2420,7 +2912,6 @@ def test_notice_details(request):
             }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def update_notice(request, notice_id):
     if request.method != "PUT":
@@ -2431,55 +2922,27 @@ def update_notice(request, notice_id):
 
     notice = get_object_or_404(Notice, id=notice_id)
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return JsonResponse(
-            {"error": "Invalid JSON data"},
-            status=400
-        )
+    data, error = _parse_notice_json(request)
+    if error:
+        return error
 
-    if not data:
-        return JsonResponse(
-            {"error": "At least one field is required"},
-            status=400
-        )
+    cleaned, error = _validate_notice_payload(data, partial=True)
+    if error:
+        return error
 
-    if "title" in data:
-        title = data["title"]
-
-        if not isinstance(title, str) or not title.strip():
-            return JsonResponse(
-                {"error": "Title cannot be empty"},
-                status=400
-            )
-
-        notice.title = title.strip()
-
-    if "message" in data:
-        message = data["message"]
-
-        if not isinstance(message, str) or not message.strip():
-            return JsonResponse(
-                {"error": "Message cannot be empty"},
-                status=400
-            )
-
-        notice.message = message.strip()
+    for field, value in cleaned.items():
+        setattr(notice, field, value)
 
     notice.save()
 
     return JsonResponse({
         "success": True,
         "message": "Notice updated successfully",
-        "notice": {
-            "id": notice.id,
-            "title": notice.title,
-            "message": notice.message,
-            "created_by": notice.created_by.username,
-            "updated_at": notice.updated_at
-        }
+        "notice": _serialize_notice(notice),
     })
+
+
+@ensure_csrf_cookie
 def test_update_notice(request):
     return HttpResponse("""
         <h2>Update Notice Test</h2>
@@ -2496,6 +2959,14 @@ def test_update_notice(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             async function updateNotice() {
                 const noticeId = document.getElementById("notice_id").value;
                 const title = document.getElementById("title").value;
@@ -2511,7 +2982,8 @@ def test_update_notice(request):
                     {
                         method: "PUT",
                         headers: {
-                            "Content-Type": "application/json"
+                            "Content-Type": "application/json",
+                            "X-CSRFToken": getCsrfToken()
                         },
                         body: JSON.stringify(body)
                     }
@@ -2524,7 +2996,6 @@ def test_update_notice(request):
             }
         </script>
     """)
-@csrf_exempt
 @role_required("admin")
 def delete_notice(request, notice_id):
     if request.method != "DELETE":
@@ -2547,6 +3018,7 @@ def delete_notice(request, notice_id):
             "title": notice_title
         }
     })
+@ensure_csrf_cookie
 def test_delete_notice(request):
     return HttpResponse("""
         <h2>Delete Notice Test</h2>
@@ -2558,13 +3030,24 @@ def test_delete_notice(request):
         <pre id="result"></pre>
 
         <script>
+            function getCsrfToken() {
+                const cookie = document.cookie
+                    .split(";")
+                    .map(value => value.trim())
+                    .find(value => value.startsWith("csrftoken="));
+                return cookie ? decodeURIComponent(cookie.slice(10)) : "";
+            }
+
             async function deleteNotice() {
                 const noticeId = document.getElementById("notice_id").value;
 
                 const response = await fetch(
                     `/admin/notices/${noticeId}/delete/`,
                     {
-                        method: "DELETE"
+                        method: "DELETE",
+                        headers: {
+                            "X-CSRFToken": getCsrfToken()
+                        }
                     }
                 );
 
@@ -2595,16 +3078,10 @@ def search_notices(request):
             Q(message__icontains=search)
         )
 
-    notice_list = []
-
-    for notice in notices.order_by("-created_at"):
-        notice_list.append({
-            "id": notice.id,
-            "title": notice.title,
-            "message": notice.message,
-            "created_by": notice.created_by.username,
-            "created_at": notice.created_at
-        })
+    notice_list = [
+        _serialize_notice(notice)
+        for notice in notices.order_by("-created_at")
+    ]
 
     return JsonResponse({
         "success": True,

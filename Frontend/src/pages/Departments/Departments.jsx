@@ -1,163 +1,370 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./Departments.css";
-
-const initialDepartments = [
-  {
-    id: 1,
-    name: "Computer Science & Engineering",
-    shortName: "CSE",
-    head: "Dr. Sarah Mitchell",
-    students: 320,
-    courses: 24,
-    established: 1998,
-    status: "Active",
-  },
-  {
-    id: 2,
-    name: "Electrical & Electronic Engineering",
-    shortName: "EEE",
-    head: "Mr. James Okafor",
-    students: 280,
-    courses: 20,
-    established: 1999,
-    status: "Active",
-  },
-  {
-    id: 3,
-    name: "Business Administration",
-    shortName: "BBA",
-    head: "Ms. Priya Sharma",
-    students: 410,
-    courses: 18,
-    established: 2002,
-    status: "Active",
-  },
-  {
-    id: 4,
-    name: "Mathematics & Physics",
-    shortName: "MAT",
-    head: "Mr. David Chen",
-    students: 190,
-    courses: 16,
-    established: 2001,
-    status: "Active",
-  },
-  {
-    id: 5,
-    name: "English & Linguistics",
-    shortName: "ENG",
-    head: "Ms. Laura Brooks",
-    students: 160,
-    courses: 14,
-    established: 2005,
-    status: "Active",
-  },
-  {
-    id: 6,
-    name: "Biological Sciences",
-    shortName: "BIO",
-    head: "Mr. Ali Hassan",
-    students: 145,
-    courses: 15,
-    established: 2007,
-    status: "Active",
-  },
-];
 
 const emptyForm = {
   name: "",
   shortName: "",
+  description: "",
   head: "",
-  students: "",
-  courses: "",
-  established: "",
-  status: "Active",
+  status: "active",
 };
 
+function formatCreatedAt(value) {
+  if (!value) {
+    return "Not available";
+  }
+
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 function Departments() {
-  const [departments, setDepartments] = useState(initialDepartments);
+  const [departments, setDepartments] = useState([]);
+  const [totalDepartments, setTotalDepartments] = useState(0);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [successMessage, setSuccessMessage] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deletingDepartmentId, setDeletingDepartmentId] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [isSaving, setIsSaving] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState(null);
+  const [departmentDetails, setDepartmentDetails] = useState(null);
+  const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState("");
 
-  const totalStudents = departments.reduce(
-    (total, department) => total + Number(department.students),
-    0
-  );
+  useEffect(() => {
+    const controller = new AbortController();
 
-  const totalCourses = departments.reduce(
-    (total, department) => total + Number(department.courses),
-    0
-  );
+    async function loadDepartments() {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set("search", search.trim());
+      if (statusFilter) params.set("status", statusFilter);
+      const query = params.toString();
+      const endpoint = query
+        ? `/admin/departments/search/?${query}`
+        : "/admin/departments/";
 
-  const filteredDepartments = departments.filter((department) =>
-    `${department.name} ${department.shortName} ${department.head}`
-      .toLowerCase()
-      .includes(search.toLowerCase())
-  );
+      try {
+        const response = await fetch(endpoint, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+
+        const responseText = await response.text();
+        let data;
+        try {
+          data = responseText ? JSON.parse(responseText) : {};
+        } catch {
+          throw new Error("The server returned an invalid response.");
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            data?.error ||
+              data?.message ||
+              `Unable to load departments (HTTP ${response.status}).`
+          );
+        }
+        if (!data || !Array.isArray(data.departments)) {
+          throw new Error("The server returned an invalid department list.");
+        }
+
+        setDepartments(
+          data.departments.map((department) => ({
+            id: department.id,
+            name: department.name,
+            shortName: department.code,
+            description: department.description || "",
+            head: department.head_of_department || "",
+            status:
+              department.status === "active" ? "Active" : "Inactive",
+            created_at: department.created_at || "",
+          }))
+        );
+        setTotalDepartments(data.total_departments);
+      } catch (requestError) {
+        if (requestError.name !== "AbortError") {
+          setDepartments([]);
+          setTotalDepartments(0);
+          setError(
+            requestError instanceof TypeError
+              ? "Unable to connect to the server. Please try again."
+              : requestError.message || "Unable to load departments."
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    setIsLoading(true);
+    setError("");
+    const timeoutId = window.setTimeout(loadDepartments, 300);
+    return () => {
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [search, statusFilter, refreshKey]);
+
+  useEffect(() => {
+    if (selectedDepartmentId === null) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    async function loadDepartmentDetails() {
+      setIsLoadingDetails(true);
+      setDetailsError("");
+      setDepartmentDetails(null);
+
+      try {
+        const response = await fetch(
+          `/admin/departments/${selectedDepartmentId}/`,
+          {
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+
+        const responseText = await response.text();
+        let data;
+        try {
+          data = responseText ? JSON.parse(responseText) : {};
+        } catch {
+          throw new Error("The server returned an invalid response.");
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            data?.error ||
+              data?.message ||
+              `Unable to load department details (HTTP ${response.status}).`
+          );
+        }
+        if (
+          !data?.department ||
+          typeof data.department !== "object" ||
+          Array.isArray(data.department)
+        ) {
+          throw new Error("The server returned invalid department details.");
+        }
+
+        setDepartmentDetails(data.department);
+      } catch (requestError) {
+        if (requestError.name !== "AbortError") {
+          setDetailsError(
+            requestError instanceof TypeError
+              ? "Unable to connect to the server. Please try again."
+              : requestError.message || "Unable to load department details."
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingDetails(false);
+        }
+      }
+    }
+
+    loadDepartmentDetails();
+    return () => controller.abort();
+  }, [selectedDepartmentId]);
+
+  const filteredDepartments = departments;
 
   function openAddModal() {
     setEditingId(null);
     setForm(emptyForm);
+    setSubmitError("");
+    setSuccessMessage("");
     setShowModal(true);
   }
 
   function openEditModal(department) {
     setEditingId(department.id);
+    setSubmitError("");
+    setSuccessMessage("");
     setForm({
       name: department.name,
       shortName: department.shortName,
+      description: department.description,
       head: department.head,
-      students: department.students,
-      courses: department.courses,
-      established: department.established,
-      status: department.status,
+      status: department.status.toLowerCase(),
     });
     setShowModal(true);
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
 
-    const departmentData = {
-      ...form,
-      students: Number(form.students),
-      courses: Number(form.courses),
-      established: Number(form.established),
-    };
-
-    if (editingId) {
-      setDepartments((previous) =>
-        previous.map((department) =>
-          department.id === editingId
-            ? { ...department, ...departmentData }
-            : department
-        )
-      );
-    } else {
-      setDepartments((previous) => [
-        ...previous,
-        { ...departmentData, id: Date.now() },
-      ]);
+    if (isSaving) {
+      return;
     }
 
-    setShowModal(false);
-    setForm(emptyForm);
-    setEditingId(null);
+    const name = form.name.trim();
+    const code = form.shortName.trim();
+    if (!name || !code) {
+      setSubmitError("Department name and code are required.");
+      return;
+    }
+    if (name.length > 100 || code.length > 20 || form.head.trim().length > 100) {
+      setSubmitError(
+        "Name and department head must be 100 characters or fewer; code must be 20 characters or fewer."
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    setSubmitError("");
+    const payload = {
+      name,
+      code,
+      description: form.description.trim(),
+      head_of_department: form.head.trim(),
+      status: form.status,
+    };
+
+    try {
+      const response = await fetch(
+        editingId
+          ? `/admin/departments/${editingId}/update/`
+          : "/admin/departments/create/",
+        {
+          method: editingId ? "PUT" : "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      const responseText = await response.text();
+      let data;
+      try {
+        data = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        throw new Error("The server returned an invalid response.");
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error ||
+            data?.message ||
+            `Unable to ${editingId ? "update" : "create"} department (HTTP ${response.status}).`
+        );
+      }
+      if (
+        !data ||
+        typeof data !== "object" ||
+        Array.isArray(data) ||
+        data.success !== true
+      ) {
+        throw new Error(data?.error || "Unable to save department.");
+      }
+
+      setShowModal(false);
+      setForm(emptyForm);
+      setEditingId(null);
+      setSuccessMessage(
+        editingId
+          ? "Department updated successfully."
+          : "Department created successfully."
+      );
+      setRefreshKey((key) => key + 1);
+    } catch (requestError) {
+      setSubmitError(
+        requestError instanceof TypeError
+          ? "Unable to connect to the server. Please try again."
+          : requestError.message || "Unable to save department."
+      );
+    } finally {
+      setIsSaving(false);
+    }
   }
 
-  function deleteDepartment(id) {
+  async function deleteDepartment(id) {
+    if (deletingDepartmentId !== null) {
+      return;
+    }
+
     const confirmed = window.confirm(
       "Are you sure you want to delete this department?"
     );
 
-    if (confirmed) {
-      setDepartments((previous) =>
-        previous.filter((department) => department.id !== id)
-      );
+    if (!confirmed) {
+      return;
     }
+
+    setDeletingDepartmentId(id);
+    setDeleteError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await fetch(`/admin/departments/${id}/delete/`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+
+      const responseText = await response.text();
+      let data;
+      try {
+        data = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        throw new Error("The server returned an invalid response.");
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error ||
+            data?.message ||
+            `Unable to delete department (HTTP ${response.status}).`
+        );
+      }
+      if (
+        !data ||
+        typeof data !== "object" ||
+        Array.isArray(data) ||
+        data.success !== true
+      ) {
+        throw new Error(data?.error || "Unable to delete department.");
+      }
+
+      setSuccessMessage("Department deleted successfully.");
+      setRefreshKey((key) => key + 1);
+    } catch (requestError) {
+      setDeleteError(
+        requestError instanceof TypeError
+          ? "Unable to connect to the server. Please try again."
+          : requestError.message || "Unable to delete department."
+      );
+    } finally {
+      setDeletingDepartmentId(null);
+    }
+  }
+
+  function openDepartmentDetails(id) {
+    setDetailsError("");
+    setDepartmentDetails(null);
+    setIsLoadingDetails(true);
+    setSelectedDepartmentId(id);
+  }
+
+  function closeDepartmentDetails() {
+    setSelectedDepartmentId(null);
+    setDepartmentDetails(null);
+    setDetailsError("");
+    setIsLoadingDetails(false);
   }
 
   return (
@@ -165,7 +372,13 @@ function Departments() {
       <div className="departments-heading">
         <div>
           <h1>Department Management</h1>
-          <p>{departments.length} academic departments</p>
+          <p>
+            {isLoading
+              ? "Loading departments..."
+              : error
+                ? "Unable to load departments"
+                : `${totalDepartments} academic departments`}
+          </p>
         </div>
 
         <button className="add-department-btn" onClick={openAddModal}>
@@ -173,24 +386,38 @@ function Departments() {
         </button>
       </div>
 
+      {successMessage && (
+        <p role="status" style={{ color: "#067647" }}>
+          {successMessage}
+        </p>
+      )}
+      {deleteError && (
+        <p role="alert" style={{ color: "#b42318" }}>
+          {deleteError}
+        </p>
+      )}
+      {deletingDepartmentId !== null && (
+        <p role="status">Deleting department...</p>
+      )}
+
       <div className="department-summary">
         <div className="summary-card">
           <div className="summary-inner summary-blue">
-            <h2>{departments.length}</h2>
+            <h2>{totalDepartments}</h2>
             <p>Total Departments</p>
           </div>
         </div>
 
         <div className="summary-card">
           <div className="summary-inner summary-green">
-            <h2>{totalStudents}</h2>
+            <h2>Not available</h2>
             <p>Total Students</p>
           </div>
         </div>
 
         <div className="summary-card">
           <div className="summary-inner summary-purple">
-            <h2>{totalCourses}</h2>
+            <h2>Not available</h2>
             <p>Total Courses</p>
           </div>
         </div>
@@ -200,13 +427,24 @@ function Departments() {
         <div className="departments-table-heading">
           <h3>{filteredDepartments.length} Departments</h3>
 
-          <input
-            type="text"
-            placeholder="Search departments..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search departments"
-          />
+          <div className="department-table-filters">
+            <input
+              type="text"
+              placeholder="Search departments..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search departments"
+            />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by department status"
+            >
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
         </div>
 
         <div className="departments-table-wrapper">
@@ -218,14 +456,32 @@ function Departments() {
                 <th>DEPARTMENT HEAD</th>
                 <th>STUDENTS</th>
                 <th>COURSES</th>
-                <th>ESTABLISHED</th>
+                <th>CREATED</th>
                 <th>STATUS</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
 
             <tbody>
-              {filteredDepartments.map((department) => (
+              {isLoading ? (
+                <tr>
+                  <td colSpan="8" className="no-departments">
+                    Loading departments...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="8" className="no-departments" role="alert">
+                    {error}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setRefreshKey((key) => key + 1)}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : filteredDepartments.map((department) => (
                 <tr key={department.id}>
                   <td className="department-name-cell">
                     {department.name}
@@ -237,16 +493,16 @@ function Departments() {
                     </span>
                   </td>
 
-                  <td>{department.head}</td>
+                  <td>{department.head || "Not available"}</td>
 
                   <td className="department-student-count">
-                    {department.students}
+                    Not available
                   </td>
 
-                  <td>{department.courses}</td>
+                  <td>Not available</td>
 
                   <td className="department-year">
-                    {department.established}
+                    {formatCreatedAt(department.created_at)}
                   </td>
 
                   <td>
@@ -264,6 +520,18 @@ function Departments() {
                   <td>
                     <div className="department-actions">
                       <button
+                        type="button"
+                        title="Details"
+                        aria-label={`Details for ${department.name}`}
+                        onClick={() => openDepartmentDetails(department.id)}
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
                         title="Edit"
                         onClick={() => openEditModal(department)}
                       >
@@ -274,8 +542,10 @@ function Departments() {
                       </button>
 
                       <button
+                        type="button"
                         title="Delete"
                         onClick={() => deleteDepartment(department.id)}
+                        disabled={deletingDepartmentId !== null}
                       >
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v7m6-7v7" />
@@ -286,7 +556,7 @@ function Departments() {
                 </tr>
               ))}
 
-              {filteredDepartments.length === 0 && (
+              {!isLoading && !error && filteredDepartments.length === 0 && (
                 <tr>
                   <td colSpan="8" className="no-departments">
                     No departments found.
@@ -319,6 +589,7 @@ function Departments() {
                 Department Name
                 <input
                   required
+                  maxLength="100"
                   value={form.name}
                   onChange={(e) =>
                     setForm({ ...form, name: e.target.value })
@@ -331,6 +602,7 @@ function Departments() {
                 Short Name
                 <input
                   required
+                  maxLength="20"
                   value={form.shortName}
                   onChange={(e) =>
                     setForm({ ...form, shortName: e.target.value })
@@ -342,7 +614,7 @@ function Departments() {
               <label>
                 Department Head
                 <input
-                  required
+                  maxLength="100"
                   value={form.head}
                   onChange={(e) =>
                     setForm({ ...form, head: e.target.value })
@@ -352,45 +624,14 @@ function Departments() {
               </label>
 
               <label>
-                Total Students
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  value={form.students}
+                Description
+                <textarea
+                  rows="3"
+                  value={form.description}
                   onChange={(e) =>
-                    setForm({ ...form, students: e.target.value })
+                    setForm({ ...form, description: e.target.value })
                   }
-                  placeholder="Enter student count"
-                />
-              </label>
-
-              <label>
-                Total Courses
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  value={form.courses}
-                  onChange={(e) =>
-                    setForm({ ...form, courses: e.target.value })
-                  }
-                  placeholder="Enter course count"
-                />
-              </label>
-
-              <label>
-                Established Year
-                <input
-                  required
-                  type="number"
-                  min="1900"
-                  max="2100"
-                  value={form.established}
-                  onChange={(e) =>
-                    setForm({ ...form, established: e.target.value })
-                  }
-                  placeholder="e.g. 1998"
+                  placeholder="Enter department description"
                 />
               </label>
 
@@ -402,25 +643,103 @@ function Departments() {
                     setForm({ ...form, status: e.target.value })
                   }
                 >
-                  <option value="Active">Active</option>
-                  <option value="Inactive">Inactive</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
                 </select>
               </label>
+
+              {submitError && (
+                <p className="department-form-error" role="alert">
+                  {submitError}
+                </p>
+              )}
 
               <div className="department-modal-actions">
                 <button
                   type="button"
                   className="department-cancel-btn"
                   onClick={() => setShowModal(false)}
+                  disabled={isSaving}
                 >
                   Cancel
                 </button>
 
-                <button type="submit" className="department-save-btn">
-                  {editingId ? "Save Changes" : "Add Department"}
+                <button
+                  type="submit"
+                  className="department-save-btn"
+                  disabled={isSaving}
+                >
+                  {isSaving
+                    ? "Saving..."
+                    : editingId
+                      ? "Save Changes"
+                      : "Add Department"}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {selectedDepartmentId !== null && (
+        <div
+          className="department-modal-overlay"
+          onClick={closeDepartmentDetails}
+        >
+          <div
+            className="department-modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="department-modal-heading">
+              <h2>Department Details</h2>
+              <button type="button" onClick={closeDepartmentDetails}>
+                ×
+              </button>
+            </div>
+
+            {isLoadingDetails ? (
+              <p role="status">Loading department details...</p>
+            ) : detailsError ? (
+              <p role="alert" className="department-form-error">
+                {detailsError}
+              </p>
+            ) : departmentDetails ? (
+              <div className="department-details-grid">
+                {[
+                  ["Name", departmentDetails.name],
+                  ["Code", departmentDetails.code],
+                  ["Description", departmentDetails.description],
+                  ["Department Head", departmentDetails.head_of_department],
+                  [
+                    "Status",
+                    departmentDetails.status
+                      ? departmentDetails.status.charAt(0).toUpperCase() +
+                        departmentDetails.status.slice(1)
+                      : "",
+                  ],
+                  ["Created", formatCreatedAt(departmentDetails.created_at)],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <strong>{label}</strong>
+                    <span>
+                      {value === null || value === undefined || value === ""
+                        ? "Not available"
+                        : value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="department-modal-actions">
+              <button
+                type="button"
+                className="department-cancel-btn"
+                onClick={closeDepartmentDetails}
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

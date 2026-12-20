@@ -199,6 +199,17 @@ button {
   margin-bottom: 26px;
 }
 
+.login-error {
+  margin: -12px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid #fecdd3;
+  border-radius: 10px;
+  background: #fff1f2;
+  color: #b4233b;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .blue .demo-box {
   color: #175bff;
   background: #eff6ff;
@@ -277,6 +288,15 @@ button {
 
 .login-button:hover {
   background: #124bd0;
+}
+
+.login-button:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.login-button:disabled:hover {
+  background: #2160f5;
 }
 
 .signup-section {
@@ -570,6 +590,37 @@ button {
   margin-top: 7px;
 }
 
+.dashboard-retry-button,
+.dashboard-list-state button {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 12px;
+  background: #2160f5;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dashboard-retry-button {
+  margin-top: 8px;
+}
+
+.dashboard-list-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 48px;
+  color: #8b9db8;
+  text-align: center;
+}
+
+.dashboard-list-state.has-error {
+  color: #b4233a;
+}
+
 .quick-search {
   width: 290px;
   height: 46px;
@@ -790,6 +841,13 @@ button {
   height: 230px;
 }
 
+.chart-unavailable-message {
+  margin: auto;
+  color: #8b9db8;
+  font-size: 14px;
+  text-align: center;
+}
+
 .income-y-labels {
   width: 48px;
   display: flex;
@@ -1006,6 +1064,12 @@ td {
   color: #e12d4e;
   border-color: #ffbdc8;
   background: #fff1f3;
+}
+
+.status-badge.inactive {
+  color: #526783;
+  border-color: #dce4ef;
+  background: #f3f6f9;
 }
 
 .muted-cell {

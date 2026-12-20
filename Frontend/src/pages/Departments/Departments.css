@@ -131,7 +131,14 @@
   font-weight: 700;
 }
 
-.departments-table-heading input {
+.department-table-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.departments-table-heading input,
+.department-table-filters select {
   width: 230px;
   height: 40px;
   padding: 0 12px;
@@ -141,7 +148,8 @@
   font-size: 14px;
 }
 
-.departments-table-heading input:focus {
+.departments-table-heading input:focus,
+.department-table-filters select:focus {
   border-color: #2160f5;
 }
 
@@ -329,10 +337,10 @@
 }
 
 .department-modal input,
-.department-modal select {
+.department-modal select,
+.department-modal textarea {
   width: 100%;
   min-width: 0;
-  height: 43px;
   padding: 0 11px;
   border: 1px solid #dce4ef;
   border-radius: 8px;
@@ -342,9 +350,46 @@
   font-size: 14px;
 }
 
+.department-modal input,
+.department-modal select {
+  height: 43px;
+}
+
+.department-modal textarea {
+  min-height: 88px;
+  padding: 10px 11px;
+  resize: vertical;
+  font: inherit;
+}
+
 .department-modal input:focus,
-.department-modal select:focus {
+.department-modal select:focus,
+.department-modal textarea:focus {
   border-color: #2160f5;
+}
+
+.department-form-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #b42318;
+}
+
+.department-details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+  color: #263b59;
+  overflow-wrap: anywhere;
+}
+
+.department-details-grid div {
+  display: grid;
+  gap: 6px;
+}
+
+.department-details-grid strong {
+  color: #425875;
+  font-size: 14px;
 }
 
 .department-status-field {
@@ -395,7 +440,13 @@
     flex-direction: column;
   }
 
-  .departments-table-heading input {
+  .department-table-filters {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .departments-table-heading input,
+  .department-table-filters select {
     width: 100%;
   }
 

@@ -1,69 +1,6 @@
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./Students.css";
-
-const initialStudents = [
-  {
-    id: "U2023CSE001",
-    name: "Emma Richardson",
-    email: "emma.richardson@email.com",
-    phone: "+1 234 567 8901",
-    department: "Computer Science",
-    semester: "Semester 3",
-    gender: "Female",
-    status: "Active",
-  },
-  {
-    id: "U2023CSE002",
-    name: "Liam Okonkwo",
-    email: "liam.okonkwo@email.com",
-    phone: "+1 234 567 8902",
-    department: "Computer Science",
-    semester: "Semester 3",
-    gender: "Male",
-    status: "Active",
-  },
-  {
-    id: "U2022CSE003",
-    name: "Sophia Martinez",
-    email: "sophia.martinez@email.com",
-    phone: "+1 234 567 8903",
-    department: "Computer Science",
-    semester: "Semester 5",
-    gender: "Female",
-    status: "Active",
-  },
-  {
-    id: "U2024MAT001",
-    name: "Noah Chen",
-    email: "noah.chen@email.com",
-    phone: "+1 234 567 8904",
-    department: "Business Administration",
-    semester: "Semester 1",
-    gender: "Male",
-    status: "Inactive",
-  },
-  {
-    id: "U2024EEE001",
-    name: "Ava Williams",
-    email: "ava.williams@email.com",
-    phone: "+1 234 567 8905",
-    department: "Electrical Engineering",
-    semester: "Semester 2",
-    gender: "Female",
-    status: "Active",
-  },
-  {
-    id: "U2023BBA001",
-    name: "Ethan Patel",
-    email: "ethan.patel@email.com",
-    phone: "+1 234 567 8906",
-    department: "Business Administration",
-    semester: "Semester 4",
-    gender: "Male",
-    status: "Active",
-  },
-];
 
 const emptyForm = {
   id: "",
@@ -77,14 +14,186 @@ const emptyForm = {
 };
 
 function Students() {
-  const [students, setStudents] = useState(initialStudents);
+  const [students, setStudents] = useState([]);
+  const [departments, setDepartments] = useState([]);
   const [search, setSearch] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("All Departments");
   const [statusFilter, setStatusFilter] = useState("All Status");
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
   const [showModal, setShowModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState(null);
   const [viewingStudent, setViewingStudent] = useState(null);
+  const [viewingStudentId, setViewingStudentId] = useState(null);
+  const [isLoadingDetails, setIsLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState("");
   const [form, setForm] = useState(emptyForm);
+  const [isSaving, setIsSaving] = useState(false);
+  const isSavingRef = useRef(false);
+  const [submitError, setSubmitError] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
+  const [deletingStudentId, setDeletingStudentId] = useState(null);
+  const [deleteError, setDeleteError] = useState("");
+  const isDeletingRef = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadStudents = async () => {
+      setIsLoading(true);
+      setError("");
+
+      const params = new URLSearchParams();
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
+      if (departmentFilter !== "All Departments") {
+        params.set("department", departmentFilter);
+      }
+      if (statusFilter !== "All Status") {
+        params.set("status", statusFilter.toLowerCase());
+      }
+
+      const query = params.toString();
+      const url = query ? `/student/?${query}` : "/student/";
+
+      try {
+        const response = await fetch(url, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+
+        let data;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error("The server returned an invalid response.");
+        }
+
+        if (!response.ok) {
+          throw new Error(data.error || "Unable to load students.");
+        }
+        if (!Array.isArray(data)) {
+          throw new Error("The server returned an invalid student list.");
+        }
+
+        const records = data.map((student) => ({
+          id: student.student_id,
+          name: student.name,
+          email: student.email || "",
+          phone: student.phone || "",
+          department: student.department,
+          semester: `Semester ${student.semester}`,
+          gender: student.gender
+            ? student.gender.charAt(0).toUpperCase() +
+              student.gender.slice(1).toLowerCase()
+            : "",
+          status:
+            student.status.charAt(0).toUpperCase() +
+            student.status.slice(1).toLowerCase(),
+          courses: student.courses,
+        }));
+
+        setStudents(records);
+        if (
+          !search.trim() &&
+          departmentFilter === "All Departments" &&
+          statusFilter === "All Status"
+        ) {
+          setDepartments(
+            [...new Set(records.map((student) => student.department))].sort()
+          );
+        }
+      } catch (requestError) {
+        if (requestError.name !== "AbortError") {
+          setStudents([]);
+          setError(requestError.message || "Unable to load students.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    loadStudents();
+    return () => controller.abort();
+  }, [search, departmentFilter, statusFilter, refreshKey]);
+
+  useEffect(() => {
+    if (!viewingStudentId) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const loadStudentDetails = async () => {
+      setIsLoadingDetails(true);
+      setDetailsError("");
+      setViewingStudent(null);
+
+      try {
+        const response = await fetch(
+          `/student/${encodeURIComponent(viewingStudentId)}/`,
+          {
+            method: "GET",
+            credentials: "include",
+            signal: controller.signal,
+          }
+        );
+
+        const responseText = await response.text();
+        let data = null;
+        try {
+          data = responseText ? JSON.parse(responseText) : {};
+        } catch {
+          data = null;
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            data?.error ||
+              data?.message ||
+              `Unable to load student details (HTTP ${response.status}).`
+          );
+        }
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("The server returned invalid student details.");
+        }
+
+        setViewingStudent({
+          id: data.student_id,
+          name: data.name,
+          email: data.email || "",
+          phone: data.phone || "",
+          department: data.department,
+          semester: `Semester ${data.semester}`,
+          gender: data.gender
+            ? data.gender.charAt(0).toUpperCase() +
+              data.gender.slice(1).toLowerCase()
+            : "",
+          status: data.status
+            ? data.status.charAt(0).toUpperCase() +
+              data.status.slice(1).toLowerCase()
+            : "",
+        });
+      } catch (requestError) {
+        if (requestError.name !== "AbortError") {
+          setDetailsError(
+            requestError instanceof TypeError
+              ? "Unable to connect to the server. Please try again."
+              : requestError.message || "Unable to load student details."
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingDetails(false);
+        }
+      }
+    };
+
+    loadStudentDetails();
+    return () => controller.abort();
+  }, [viewingStudentId]);
 
   const activeCount = students.filter(
     (student) => student.status === "Active"
@@ -94,81 +203,287 @@ function Students() {
     (student) => student.status === "Inactive"
   ).length;
 
-  const filteredStudents = students.filter((student) => {
-    const matchesSearch =
-      student.name.toLowerCase().includes(search.toLowerCase()) ||
-      student.id.toLowerCase().includes(search.toLowerCase()) ||
-      student.email.toLowerCase().includes(search.toLowerCase());
-
-    const matchesDepartment =
-      departmentFilter === "All Departments" ||
-      student.department === departmentFilter;
-
-    const matchesStatus =
-      statusFilter === "All Status" ||
-      student.status === statusFilter;
-
-    return matchesSearch && matchesDepartment && matchesStatus;
-  });
-
   const openAddModal = () => {
     setEditingStudent(null);
     setForm(emptyForm);
+    setSubmitError("");
+    setSuccessMessage("");
     setShowModal(true);
   };
 
   const openEditModal = (student) => {
     setEditingStudent(student);
     setForm({ ...student });
+    setSubmitError("");
+    setSuccessMessage("");
     setShowModal(true);
   };
 
+  const openStudentDetails = (student) => {
+    setViewingStudentId(student.id);
+    setDetailsError("");
+    setIsLoadingDetails(true);
+  };
+
+  const closeStudentDetails = () => {
+    setViewingStudentId(null);
+    setViewingStudent(null);
+    setDetailsError("");
+    setIsLoadingDetails(false);
+  };
+
   const closeModal = () => {
+    if (isSavingRef.current) {
+      return;
+    }
+
     setShowModal(false);
     setEditingStudent(null);
     setForm(emptyForm);
+    setSubmitError("");
   };
 
   const handleFormChange = (e) => {
     const { name, value } = e.target;
     setForm((previous) => ({ ...previous, [name]: value }));
+    setSubmitError("");
+    setSuccessMessage("");
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (editingStudent) {
-      setStudents((previous) =>
-        previous.map((student) =>
-          student.id === editingStudent.id ? { ...form } : student
-        )
-      );
-    } else {
-      const newStudent = {
-        ...form,
-        id: form.id.trim(),
-      };
+    if (isSavingRef.current) {
+      return;
+    }
 
-      if (students.some((student) => student.id === newStudent.id)) {
-        alert("This Student ID already exists. Please use another ID.");
+    if (editingStudent) {
+      const name = form.name.trim();
+      const department = form.department.trim();
+      const semesterMatch = /^Semester\s+(\d+)$/i.exec(form.semester);
+      const semester = semesterMatch ? Number(semesterMatch[1]) : NaN;
+      const email = form.email.trim();
+      const phone = form.phone.trim();
+      const gender = form.gender.toLowerCase();
+      const status = form.status.toLowerCase();
+      const emailInput = e.currentTarget.elements.namedItem("email");
+
+      if (!name || !department) {
+        setSubmitError("Name and department are required.");
+        return;
+      }
+      if (!Number.isInteger(semester) || semester < 1) {
+        setSubmitError("Semester must be a positive integer.");
+        return;
+      }
+      if (email && emailInput && !emailInput.checkValidity()) {
+        setSubmitError("Enter a valid email address.");
+        return;
+      }
+      if (phone.length > 20) {
+        setSubmitError("Phone number must be 20 characters or fewer.");
+        return;
+      }
+      if (gender && !["male", "female", "other"].includes(gender)) {
+        setSubmitError("Select a valid gender.");
+        return;
+      }
+      if (!["active", "inactive"].includes(status)) {
+        setSubmitError("Select a valid student status.");
         return;
       }
 
-      setStudents((previous) => [newStudent, ...previous]);
+      setSubmitError("");
+      isSavingRef.current = true;
+      setIsSaving(true);
+
+      try {
+        const response = await fetch(
+          `/student/${encodeURIComponent(editingStudent.id)}/update/`,
+          {
+            method: "PUT",
+            credentials: "include",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              name,
+              department,
+              semester,
+              email,
+              phone,
+              gender,
+              status,
+            }),
+          }
+        );
+
+        let data;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error("The server returned an invalid response.");
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            data.error || data.message || "Unable to update student."
+          );
+        }
+
+        setShowModal(false);
+        setEditingStudent(null);
+        setForm(emptyForm);
+        setRefreshKey((key) => key + 1);
+        setSuccessMessage(data.message || "Student updated successfully.");
+      } catch (requestError) {
+        setSubmitError(requestError.message || "Unable to update student.");
+      } finally {
+        isSavingRef.current = false;
+        setIsSaving(false);
+      }
+      return;
     }
 
-    closeModal();
+    const name = form.name.trim();
+    const studentId = form.id.trim();
+    const department = form.department.trim();
+    const semesterMatch = /^Semester\s+(\d+)$/i.exec(form.semester);
+    const semester = semesterMatch ? Number(semesterMatch[1]) : NaN;
+    const email = form.email.trim();
+    const phone = form.phone.trim();
+    const gender = form.gender.toLowerCase();
+    const status = form.status.toLowerCase();
+    const emailInput = e.currentTarget.elements.namedItem("email");
+
+    if (!name || !studentId || !department) {
+      setSubmitError("Name, Student ID, and department are required.");
+      return;
+    }
+    if (!Number.isInteger(semester) || semester < 1) {
+      setSubmitError("Semester must be a positive integer.");
+      return;
+    }
+    if (email && emailInput && !emailInput.checkValidity()) {
+      setSubmitError("Enter a valid email address.");
+      return;
+    }
+    if (phone.length > 20) {
+      setSubmitError("Phone number must be 20 characters or fewer.");
+      return;
+    }
+    if (gender && !["male", "female", "other"].includes(gender)) {
+      setSubmitError("Select a valid gender.");
+      return;
+    }
+    if (!["active", "inactive"].includes(status)) {
+      setSubmitError("Select a valid student status.");
+      return;
+    }
+
+    setSubmitError("");
+    isSavingRef.current = true;
+    setIsSaving(true);
+
+    try {
+      const response = await fetch("/student/create/", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name,
+          student_id: studentId,
+          email,
+          phone,
+          department,
+          semester,
+          gender,
+          status,
+        }),
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error("The server returned an invalid response.");
+      }
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || "Unable to add student.");
+      }
+
+      setShowModal(false);
+      setEditingStudent(null);
+      setForm(emptyForm);
+      setRefreshKey((key) => key + 1);
+    } catch (requestError) {
+      setSubmitError(requestError.message || "Unable to add student.");
+    } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
+    }
   };
 
-  const handleDelete = (student) => {
+  const handleDelete = async (student) => {
+    if (isDeletingRef.current) {
+      return;
+    }
+
     const confirmed = window.confirm(
       `Are you sure you want to delete ${student.name}?`
     );
 
-    if (confirmed) {
-      setStudents((previous) =>
-        previous.filter((item) => item.id !== student.id)
+    if (!confirmed) {
+      return;
+    }
+
+    isDeletingRef.current = true;
+    setDeletingStudentId(student.id);
+    setDeleteError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await fetch(
+        `/student/${encodeURIComponent(student.id)}/delete/`,
+        {
+          method: "DELETE",
+          credentials: "include",
+        }
       );
+
+      const responseText = await response.text();
+      let data = null;
+      try {
+        data = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        data = null;
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error ||
+            data?.message ||
+            `Unable to delete student (HTTP ${response.status}).`
+        );
+      }
+      if (!data || typeof data !== "object") {
+        throw new Error("The server returned an invalid response.");
+      }
+
+      setRefreshKey((key) => key + 1);
+      setSuccessMessage(data.message || "Student deleted successfully.");
+    } catch (requestError) {
+      setDeleteError(
+        requestError instanceof TypeError
+          ? "Unable to connect to the server. Please try again."
+          : requestError.message || "Unable to delete student."
+      );
+    } finally {
+      isDeletingRef.current = false;
+      setDeletingStudentId(null);
     }
   };
 
@@ -186,9 +501,29 @@ function Students() {
         <div>
           <h1>Students Management</h1>
           <p>Manage and monitor all university students</p>
+          {deleteError && (
+            <p
+              role="alert"
+              style={{ color: "#b42318", margin: "8px 0 0", fontSize: "13px" }}
+            >
+              {deleteError}
+            </p>
+          )}
+          {successMessage && (
+            <p
+              role="status"
+              style={{ color: "#247a3c", margin: "8px 0 0", fontSize: "13px" }}
+            >
+              {successMessage}
+            </p>
+          )}
         </div>
 
-        <button className="add-student-btn" onClick={openAddModal}>
+        <button
+          className="add-student-btn"
+          onClick={openAddModal}
+          disabled={isSaving}
+        >
           <span>＋</span> Add New Student
         </button>
       </div>
@@ -229,7 +564,7 @@ function Students() {
             <p>View and manage student information</p>
           </div>
           <span className="student-count">
-            {filteredStudents.length} Students
+            {isLoading ? "Loading..." : `${students.length} Students`}
           </span>
         </div>
 
@@ -238,7 +573,7 @@ function Students() {
             <span>⌕</span>
             <input
               type="text"
-              placeholder="Search by name, ID or email..."
+              placeholder="Search by name or ID..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -249,9 +584,9 @@ function Students() {
             onChange={(e) => setDepartmentFilter(e.target.value)}
           >
             <option>All Departments</option>
-            <option>Computer Science</option>
-            <option>Electrical Engineering</option>
-            <option>Business Administration</option>
+            {departments.map((department) => (
+              <option key={department}>{department}</option>
+            ))}
           </select>
 
           <select
@@ -278,8 +613,26 @@ function Students() {
             </thead>
 
             <tbody>
-              {filteredStudents.length > 0 ? (
-                filteredStudents.map((student) => (
+              {isLoading ? (
+                <tr>
+                  <td colSpan="6" className="no-students">
+                    Loading students...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan="6" className="no-students" role="alert">
+                    {error}{" "}
+                    <button
+                      type="button"
+                      onClick={() => setRefreshKey((key) => key + 1)}
+                    >
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : students.length > 0 ? (
+                students.map((student) => (
                   <tr key={student.id}>
                     <td>
                       <div className="student-profile-cell">
@@ -288,7 +641,7 @@ function Students() {
                         </div>
                         <div>
                           <strong>{student.name}</strong>
-                          <span>{student.email}</span>
+                          <span>{student.email || "Not available"}</span>
                         </div>
                       </div>
                     </td>
@@ -318,7 +671,7 @@ function Students() {
                         <button
                           className="view-action"
                           title="View"
-                          onClick={() => setViewingStudent(student)}
+                          onClick={() => openStudentDetails(student)}
                         >
                           ◉
                         </button>
@@ -331,10 +684,15 @@ function Students() {
                         </button>
                         <button
                           className="delete-action"
-                          title="Delete"
+                          title={
+                            deletingStudentId === student.id
+                              ? "Deleting..."
+                              : "Delete"
+                          }
                           onClick={() => handleDelete(student)}
+                          disabled={deletingStudentId !== null}
                         >
-                          ×
+                          {deletingStudentId === student.id ? "…" : "×"}
                         </button>
                       </div>
                     </td>
@@ -360,10 +718,18 @@ function Students() {
                 <h2>{editingStudent ? "Edit Student" : "Add New Student"}</h2>
                 <p>Enter the student's information below</p>
               </div>
-              <button type="button" onClick={closeModal}>×</button>
+              <button type="button" onClick={closeModal} disabled={isSaving}>×</button>
             </div>
 
             <form onSubmit={handleSubmit}>
+              {submitError && (
+                <p
+                  role="alert"
+                  style={{ color: "#b42318", margin: "0 0 16px", fontSize: "13px" }}
+                >
+                  {submitError}
+                </p>
+              )}
               <div className="student-form-grid">
                 <label>
                   Student Name *
@@ -389,14 +755,13 @@ function Students() {
                 </label>
 
                 <label>
-                  Email Address *
+                  Email Address
                   <input
                     name="email"
                     type="email"
                     value={form.email}
                     onChange={handleFormChange}
                     placeholder="Enter email address"
-                    required
                   />
                 </label>
 
@@ -463,11 +828,24 @@ function Students() {
               </div>
 
               <div className="student-modal-actions">
-                <button type="button" className="cancel-student-btn" onClick={closeModal}>
+                <button
+                  type="button"
+                  className="cancel-student-btn"
+                  onClick={closeModal}
+                  disabled={isSaving}
+                >
                   Cancel
                 </button>
-                <button type="submit" className="save-student-btn">
-                  {editingStudent ? "Save Changes" : "Add Student"}
+                <button
+                  type="submit"
+                  className="save-student-btn"
+                  disabled={isSaving}
+                >
+                  {isSaving
+                    ? "Saving..."
+                    : editingStudent
+                      ? "Save Changes"
+                      : "Add Student"}
                 </button>
               </div>
             </form>
@@ -475,7 +853,7 @@ function Students() {
         </div>
       )}
 
-      {viewingStudent && (
+      {viewingStudentId && (
         <div className="student-modal-overlay">
           <div className="student-modal student-view-modal">
             <div className="student-modal-heading">
@@ -483,31 +861,46 @@ function Students() {
                 <h2>Student Details</h2>
                 <p>Student profile information</p>
               </div>
-              <button type="button" onClick={() => setViewingStudent(null)}>
+              <button type="button" onClick={closeStudentDetails}>
                 ×
               </button>
             </div>
 
-            <div className="student-view-profile">
-              <div className="student-profile-avatar large-avatar">
-                {getInitials(viewingStudent.name)}
-              </div>
-              <h3>{viewingStudent.name}</h3>
-              <span>{viewingStudent.id}</span>
-            </div>
+            {isLoadingDetails ? (
+              <p className="no-students" role="status">
+                Loading student details...
+              </p>
+            ) : detailsError ? (
+              <p
+                role="alert"
+                style={{ color: "#b42318", margin: "0 0 16px", fontSize: "13px" }}
+              >
+                {detailsError}
+              </p>
+            ) : viewingStudent ? (
+              <>
+                <div className="student-view-profile">
+                  <div className="student-profile-avatar large-avatar">
+                    {getInitials(viewingStudent.name)}
+                  </div>
+                  <h3>{viewingStudent.name}</h3>
+                  <span>{viewingStudent.id}</span>
+                </div>
 
-            <div className="student-details-list">
-              <p><strong>Email:</strong> {viewingStudent.email}</p>
-              <p><strong>Phone:</strong> {viewingStudent.phone || "Not provided"}</p>
-              <p><strong>Department:</strong> {viewingStudent.department}</p>
-              <p><strong>Semester:</strong> {viewingStudent.semester}</p>
-              <p><strong>Gender:</strong> {viewingStudent.gender}</p>
-              <p><strong>Status:</strong> {viewingStudent.status}</p>
-            </div>
+                <div className="student-details-list">
+                  <p><strong>Email:</strong> {viewingStudent.email || "Not available"}</p>
+                  <p><strong>Phone:</strong> {viewingStudent.phone || "Not available"}</p>
+                  <p><strong>Department:</strong> {viewingStudent.department}</p>
+                  <p><strong>Semester:</strong> {viewingStudent.semester}</p>
+                  <p><strong>Gender:</strong> {viewingStudent.gender || "Not available"}</p>
+                  <p><strong>Status:</strong> {viewingStudent.status}</p>
+                </div>
+              </>
+            ) : null}
 
             <button
               className="save-student-btn view-close-btn"
-              onClick={() => setViewingStudent(null)}
+              onClick={closeStudentDetails}
             >
               Close
             </button>

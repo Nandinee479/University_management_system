@@ -249,6 +249,11 @@
   stroke: #2160f5;
 }
 
+.course-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .course-actions button:last-child:hover svg {
   stroke: #e54848;
 }
@@ -257,6 +262,47 @@
   padding: 35px !important;
   text-align: center;
   color: #8497b5 !important;
+}
+
+.no-courses button,
+.course-alert button,
+.course-modal-error button,
+.course-field-note button {
+  border: none;
+  background: transparent;
+  color: #2160f5;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.course-alert,
+.course-modal-error {
+  padding: 12px 15px;
+  border: 1px solid #f0caca;
+  border-radius: 9px;
+  background: #fff7f7;
+  color: #9c3333;
+  font-size: 14px;
+}
+
+.course-alert {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.course-modal-error {
+  grid-column: 1 / -1;
+}
+
+.course-field-note {
+  color: #9c5b25;
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .course-modal-overlay {
@@ -381,6 +427,46 @@
   color: white;
 }
 
+.course-modal-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.course-details-modal {
+  max-width: 650px;
+}
+
+.course-detail-status {
+  margin: 0;
+  color: #7185a5;
+}
+
+.course-details-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px 22px;
+  margin: 0;
+}
+
+.course-details-grid dt {
+  margin-bottom: 5px;
+  color: #7185a5;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.course-details-grid dd {
+  margin: 0;
+  color: #263e5e;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.course-detail-description {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 700px) {
   .courses-heading {
     flex-direction: column;
@@ -408,5 +494,14 @@
   .course-assigned-field,
   .course-modal-actions {
     grid-column: 1;
+  }
+
+  .course-modal-error,
+  .course-detail-description {
+    grid-column: 1;
+  }
+
+  .course-details-grid {
+    grid-template-columns: 1fr;
   }
 }

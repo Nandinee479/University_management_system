@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
 
 // Automatically load all pages from src/pages
@@ -16,20 +16,14 @@ function getPageComponent(pageName) {
 
 const roles = {
   Admin: {
-    email: "admin@university.edu",
-    password: "admin123",
     color: "purple",
     placeholder: "Enter admin email",
   },
   Teacher: {
-    email: "j.okafor@university.edu",
-    password: "teacher123",
     color: "blue",
     placeholder: "Enter teacher email",
   },
   Student: {
-    email: "e.richardson@student.edu",
-    password: "student123",
     color: "green",
     placeholder: "Enter student email",
   },
@@ -46,44 +40,13 @@ const menuItems = [
   { name: "Reports", icon: "⚑" },
 ];
 
-const students = [
-  { name: "Emma Richardson", id: "U2023CSE001", dept: "CSE", semester: "Sem 3", initials: "ER", color: "violet" },
-  { name: "Liam Okonkwo", id: "U2023CSE002", dept: "CSE", semester: "Sem 3", initials: "LO", color: "teal" },
-  { name: "Sophia Martinez", id: "U2022CSE003", dept: "CSE", semester: "Sem 5", initials: "SM", color: "orange" },
-  { name: "Noah Chen", id: "U2024MAT001", dept: "MAT", semester: "Sem 1", initials: "NC", color: "violet" },
-  { name: "Ava Williams", id: "U2024EEE001", dept: "EEE", semester: "Sem 2", initials: "AW", color: "teal" },
-];
-
-const payments = [
-  { name: "Emma Richardson", id: "U2023CSE001", amount: "$4,200", date: "2024-09-12", status: "Paid" },
-  { name: "Liam Okonkwo", id: "U2023CSE002", amount: "$4,200", date: "2024-09-10", status: "Paid" },
-  { name: "Sophia Martinez", id: "U2022CSE003", amount: "$4,200", date: "2024-09-08", status: "Paid" },
-  { name: "Noah Chen", id: "U2024MAT001", amount: "$3,800", date: "2024-09-07", status: "Pending" },
-  { name: "Ava Williams", id: "U2024EEE001", amount: "$4,000", date: "2024-09-05", status: "Paid" },
-  { name: "Ethan Patel", id: "U2023CSE004", amount: "$4,200", date: "2024-09-04", status: "Overdue" },
-];
-
-const exams = [
-  { day: "02", month: "OCT", title: "Data Structures & Algorithms", code: "CSE301", time: "09:00 AM", hall: "Exam Hall A", type: "Final" },
-  { day: "04", month: "OCT", title: "Database Management Systems", code: "CSE302", time: "11:00 AM", hall: "Exam Hall B", type: "Final" },
-  { day: "05", month: "OCT", title: "Circuit Analysis", code: "EEE201", time: "09:00 AM", hall: "Exam Hall C", type: "Midterm" },
-  { day: "07", month: "OCT", title: "Principles of Management", code: "BBA201", time: "02:00 PM", hall: "Exam Hall D", type: "Final" },
-  { day: "09", month: "OCT", title: "Calculus I", code: "MAT101", time: "09:00 AM", hall: "Exam Hall A", type: "Quiz" },
-];
-
-const notices = [
-  { category: "Exam", date: "2024-09-14", title: "Mid-Semester Examinations Schedule Released", by: "Registrar's Office", color: "blue" },
-  { category: "Academic", date: "2024-09-13", title: "Faculty Development Workshop – September 20", by: "Academic Affairs", color: "purple" },
-  { category: "Holiday", date: "2024-09-12", title: "University Closed on September 17 – National Holiday", by: "Administration", color: "green" },
-  { category: "Event", date: "2024-09-11", title: "Annual University Sports Festival – Registration Open", by: "Sports Committee", color: "orange" },
-  { category: "Academic", date: "2024-09-10", title: "Course Enrollment for Spring 2025 Begins October 1", by: "Registrar's Office", color: "purple" },
-];
-
 function LoginPage({ onLogin }) {
   const [role, setRole] = useState("Admin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState("");
 
   const currentRole = roles[role];
 
@@ -92,24 +55,60 @@ function LoginPage({ onLogin }) {
     setEmail("");
     setPassword("");
     setShowPassword(false);
+    setError("");
   };
 
-  const fillDemo = () => {
-    setEmail(currentRole.email);
-    setPassword(currentRole.password);
-  };
-
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
 
-    if (email.trim() === currentRole.email && password === currentRole.password) {
-      if (role === "Admin") {
-        onLogin();
-      } else {
-        alert(`${role} login successful! ${role} dashboard will be added later.`);
+    if (isLoading) {
+      return;
+    }
+
+    if (role !== "Admin") {
+      setError("Teacher and Student login are not available yet.");
+      return;
+    }
+
+    setError("");
+    setIsLoading(true);
+
+    try {
+      const response = await fetch("/login/", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          username: email.trim(),
+          password,
+        }),
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        setError("The server returned an invalid response.");
+        return;
       }
-    } else {
-      alert("Incorrect email or password. Please try again.");
+
+      if (!response.ok) {
+        setError(data.error || data.message || "Unable to sign in.");
+        return;
+      }
+
+      if (data.role !== "admin") {
+        setError("This account does not have administrator access.");
+        return;
+      }
+
+      onLogin();
+    } catch {
+      setError("Unable to connect to the server. Please try again.");
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -155,6 +154,7 @@ function LoginPage({ onLogin }) {
                 className={`role-tab ${role === item ? "active" : ""}`}
                 onClick={() => selectRole(item)}
                 type="button"
+                disabled={isLoading}
               >
                 <span className="role-icon">
                   {item === "Admin" ? "⌂" : item === "Teacher" ? "♧" : "♙"}
@@ -168,10 +168,20 @@ function LoginPage({ onLogin }) {
             <h2>{role} Login</h2>
             <p className="subtitle">Sign in to access the {role.toLowerCase()} panel</p>
 
-            <button type="button" className="demo-box" onClick={fillDemo}>
+            <div className="demo-box">
               <span>◎</span>
-              <span>Demo credentials: {currentRole.email} / {currentRole.password} — click to fill</span>
-            </button>
+              <span>
+                {role === "Admin"
+                  ? "Admin sign-in uses your university account credentials."
+                  : `${role} login is not available yet.`}
+              </span>
+            </div>
+
+            {error && (
+              <p className="login-error" role="alert">
+                {error}
+              </p>
+            )}
 
             <form onSubmit={handleLogin}>
               <div className="form-group">
@@ -181,8 +191,12 @@ function LoginPage({ onLogin }) {
                   type="email"
                   placeholder={currentRole.placeholder}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError("");
+                  }}
                   required
+                  disabled={isLoading}
                 />
               </div>
 
@@ -194,21 +208,30 @@ function LoginPage({ onLogin }) {
                     type={showPassword ? "text" : "password"}
                     placeholder="Enter password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setError("");
+                    }}
                     required
+                    disabled={isLoading}
                   />
                   <button
                     type="button"
                     className="password-toggle"
                     onClick={() => setShowPassword(!showPassword)}
+                    disabled={isLoading}
                   >
                     {showPassword ? "◉" : "◎"}
                   </button>
                 </div>
               </div>
 
-              <button type="submit" className="login-button">
-                Sign in as {role}
+              <button
+                type="submit"
+                className="login-button"
+                disabled={isLoading}
+              >
+                {isLoading ? "Signing in..." : `Sign in as ${role}`}
               </button>
             </form>
 
@@ -220,7 +243,7 @@ function LoginPage({ onLogin }) {
             </div>
 
             <div className="login-footer">
-              Academic Year 2024–2025 · UniManage University System
+              UniManage University System
             </div>
           </div>
         </div>
@@ -242,58 +265,15 @@ function StatCard({ icon, title, value, note, color }) {
 }
 
 function WeeklyChart() {
-  const bars = [
-    { day: "Mon", present: 142, absent: 5, late: 7 },
-    { day: "Tue", present: 138, absent: 6, late: 8 },
-    { day: "Wed", present: 151, absent: 4, late: 6 },
-    { day: "Thu", present: 144, absent: 7, late: 5 },
-    { day: "Fri", present: 127, absent: 9, late: 7 },
-  ];
-
   return (
     <div className="chart-card">
       <div className="section-heading">
         <h3>Weekly Attendance Overview</h3>
-        <div className="legend">
-          <span><i className="blue-dot" />Present</span>
-          <span><i className="pink-dot" />Absent</span>
-          <span><i className="yellow-dot" />Late</span>
-        </div>
       </div>
       <div className="weekly-chart">
-        <div className="y-labels">
-          <span>160</span>
-          <span>120</span>
-          <span>80</span>
-          <span>40</span>
-          <span>0</span>
-        </div>
-        <div className="chart-plot">
-          {[0, 1, 2, 3, 4].map((line) => (
-            <div className="grid-line" key={line} />
-          ))}
-          <div className="bar-groups">
-            {bars.map((bar) => (
-              <div className="bar-group" key={bar.day}>
-                <div className="bars">
-                  <span
-                    className="bar present"
-                    style={{ height: `${bar.present / 160 * 100}%` }}
-                  />
-                  <span
-                    className="bar absent"
-                    style={{ height: `${bar.absent / 160 * 100}%` }}
-                  />
-                  <span
-                    className="bar late"
-                    style={{ height: `${bar.late / 160 * 100}%` }}
-                  />
-                </div>
-                <span className="bar-day">{bar.day}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+        <p className="chart-unavailable-message">
+          Attendance data unavailable
+        </p>
       </div>
     </div>
   );
@@ -304,57 +284,9 @@ function IncomeChart() {
     <div className="chart-card income-card">
       <h3>Income Trend</h3>
       <div className="income-chart">
-        <div className="income-y-labels">
-          <span>$60k</span>
-          <span>$45k</span>
-          <span>$30k</span>
-          <span>$15k</span>
-          <span>$0k</span>
-        </div>
-        <svg
-          viewBox="0 0 900 220"
-          preserveAspectRatio="none"
-          className="income-svg"
-        >
-          {[10, 55, 100, 145, 190].map((y) => (
-            <line
-              key={y}
-              x1="0"
-              y1={y}
-              x2="900"
-              y2={y}
-              className="income-grid"
-            />
-          ))}
-          <path
-            d="M0 100 L180 90 L360 95 L540 70 L720 64 L900 55 L900 190 L0 190 Z"
-            className="income-area"
-          />
-          <path
-            d="M0 100 L180 90 L360 95 L540 70 L720 64 L900 55"
-            className="income-line"
-          />
-          {[0, 180, 360, 540, 720, 900].map((x, i) => {
-            const y = [100, 90, 95, 70, 64, 55][i];
-            return (
-              <circle
-                key={x}
-                cx={x}
-                cy={y}
-                r="4"
-                className="income-point"
-              />
-            );
-          })}
-        </svg>
-        <div className="income-months">
-          <span>Apr</span>
-          <span>May</span>
-          <span>Jun</span>
-          <span>Jul</span>
-          <span>Aug</span>
-          <span>Sep</span>
-        </div>
+        <p className="chart-unavailable-message">
+          Income data unavailable
+        </p>
       </div>
     </div>
   );
@@ -372,8 +304,312 @@ function DataTable({ title, children, onViewAll }) {
   );
 }
 
+async function fetchApiData(url, signal, resourceName) {
+  const response = await fetch(url, {
+    method: "GET",
+    credentials: "include",
+    signal,
+  });
+
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    if (response.ok) {
+      throw new Error(`${resourceName} returned an invalid response.`);
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("Your session has expired. Please sign in again.");
+    }
+    if (response.status === 403) {
+      throw new Error("You do not have permission to load this data.");
+    }
+    throw new Error(
+      data?.error ||
+        data?.message ||
+        `Unable to load ${resourceName.toLowerCase()} (HTTP ${response.status}).`
+    );
+  }
+
+  return data;
+}
+
+function validateDashboardResponse(data) {
+  const dashboard = data?.dashboard;
+  const countFields = [
+    "total_students",
+    "total_active_students",
+    "total_teachers",
+    "total_departments",
+    "total_courses",
+    "total_notices",
+    "pending_teachers",
+  ];
+
+  if (data?.success !== true || !dashboard || typeof dashboard !== "object") {
+    throw new Error("Dashboard data is missing from the response.");
+  }
+
+  for (const field of countFields) {
+    if (!Number.isInteger(dashboard[field]) || dashboard[field] < 0) {
+      throw new Error(`Dashboard response has an invalid "${field}" value.`);
+    }
+  }
+
+  for (const field of ["attendance_rate", "average_score", "pass_rate"]) {
+    if (
+      dashboard[field] !== null &&
+      (typeof dashboard[field] !== "number" ||
+        !Number.isFinite(dashboard[field]))
+    ) {
+      throw new Error(`Dashboard response has an invalid "${field}" value.`);
+    }
+  }
+
+  return dashboard;
+}
+
+function validateStudentResponse(data) {
+  if (!Array.isArray(data)) {
+    throw new Error("Student response must be a list.");
+  }
+
+  return data.map((student, index) => {
+    if (
+      !student ||
+      typeof student !== "object" ||
+      Array.isArray(student) ||
+      typeof student.name !== "string" ||
+      !student.name.trim() ||
+      typeof student.student_id !== "string" ||
+      !student.student_id.trim() ||
+      typeof student.department !== "string" ||
+      !student.department.trim() ||
+      !Number.isInteger(student.semester) ||
+      student.semester < 1 ||
+      !["active", "inactive"].includes(student.status)
+    ) {
+      throw new Error(`Student response contains an invalid record at row ${index + 1}.`);
+    }
+
+    return {
+      name: student.name,
+      student_id: student.student_id,
+      department: student.department,
+      semester: student.semester,
+      status: student.status,
+    };
+  });
+}
+
+function validateNoticeResponse(data) {
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    data.success !== true ||
+    !Array.isArray(data.notices) ||
+    !Number.isInteger(data.total_notices) ||
+    data.total_notices < 0 ||
+    data.total_notices !== data.notices.length
+  ) {
+    throw new Error("Notice response has an invalid format.");
+  }
+
+  return data.notices.map((notice, index) => {
+    if (
+      !notice ||
+      typeof notice !== "object" ||
+      Array.isArray(notice) ||
+      !Number.isInteger(notice.id) ||
+      typeof notice.title !== "string" ||
+      !notice.title.trim() ||
+      typeof notice.created_by !== "string" ||
+      !notice.created_by.trim() ||
+      typeof notice.created_at !== "string" ||
+      Number.isNaN(Date.parse(notice.created_at))
+    ) {
+      throw new Error(`Notice response contains an invalid record at row ${index + 1}.`);
+    }
+
+    return {
+      id: notice.id,
+      title: notice.title,
+      created_by: notice.created_by,
+      created_at: notice.created_at,
+    };
+  });
+}
+
+function getErrorMessage(error, fallback) {
+  if (error instanceof TypeError) {
+    return "Unable to connect to the server. Please try again.";
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
+function formatNoticeDate(createdAt) {
+  return new Date(createdAt).toLocaleDateString();
+}
+
+function DashboardListState({ message, error, onRetry }) {
+  return (
+    <div
+      className={`dashboard-list-state ${error ? "has-error" : ""}`}
+      role={error ? "alert" : "status"}
+    >
+      <span>{error || message}</span>
+      {error && (
+        <button type="button" onClick={onRetry}>
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Dashboard({ activePage, setActivePage, onLogout }) {
   const [search, setSearch] = useState("");
+  const [dashboardData, setDashboardData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState("");
+  const [dashboardRetry, setDashboardRetry] = useState(0);
+  const [students, setStudents] = useState(null);
+  const [studentsLoading, setStudentsLoading] = useState(true);
+  const [studentsError, setStudentsError] = useState("");
+  const [studentsRetry, setStudentsRetry] = useState(0);
+  const [notices, setNotices] = useState(null);
+  const [noticesLoading, setNoticesLoading] = useState(true);
+  const [noticesError, setNoticesError] = useState("");
+  const [noticesRetry, setNoticesRetry] = useState(0);
+
+  useEffect(() => {
+    if (activePage !== "Dashboard") {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    async function loadDashboard() {
+      setIsLoading(true);
+      setDashboardError("");
+      setDashboardData(null);
+
+      try {
+        const responseData = await fetchApiData(
+          "/admin/dashboard/",
+          controller.signal,
+          "Dashboard data"
+        );
+        setDashboardData(validateDashboardResponse(responseData));
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setDashboardError(getErrorMessage(error, "Unable to load dashboard data."));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadDashboard();
+
+    return () => controller.abort();
+  }, [activePage, dashboardRetry]);
+
+  useEffect(() => {
+    if (activePage !== "Dashboard") {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setStudents(null);
+    setStudentsLoading(true);
+    setStudentsError("");
+
+    async function loadStudents() {
+      try {
+        const responseData = await fetchApiData(
+          "/student/",
+          controller.signal,
+          "Students"
+        );
+        const records = validateStudentResponse(responseData);
+        if (!controller.signal.aborted) {
+          setStudents(records);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStudentsError(getErrorMessage(error, "Unable to load students."));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setStudentsLoading(false);
+        }
+      }
+    }
+
+    loadStudents();
+    return () => controller.abort();
+  }, [activePage, studentsRetry]);
+
+  useEffect(() => {
+    if (activePage !== "Dashboard") {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setNotices(null);
+    setNoticesLoading(true);
+    setNoticesError("");
+
+    async function loadNotices() {
+      try {
+        const responseData = await fetchApiData(
+          "/admin/notices/",
+          controller.signal,
+          "Notices"
+        );
+        const records = validateNoticeResponse(responseData);
+        if (!controller.signal.aborted) {
+          setNotices(records);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setNoticesError(getErrorMessage(error, "Unable to load notices."));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setNoticesLoading(false);
+        }
+      }
+    }
+
+    loadNotices();
+    return () => controller.abort();
+  }, [activePage, noticesRetry]);
+
+  const metricValue = (value) => {
+    if (isLoading && !dashboardData) {
+      return "Loading...";
+    }
+    return value ?? "Unavailable";
+  };
+  const filteredStudents = (students || [])
+    .filter((student) => {
+      const query = search.trim().toLowerCase();
+      return (
+        student.name.toLowerCase().includes(query) ||
+        student.student_id.toLowerCase().includes(query)
+      );
+    })
+    .slice(0, 5);
+  const visibleNotices = (notices || []).slice(0, 5);
+  const avatarColors = ["violet", "teal", "orange"];
 
   return (
     <div className="dashboard-layout">
@@ -436,7 +672,7 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
         <header className="topbar">
           <div>
             <h3>{activePage}</h3>
-            <p>University Management System · Academic Year 2024–2025</p>
+            <p>University Management System</p>
           </div>
           <div className="topbar-right">
             <button className="notification-button" title="Notifications">
@@ -456,7 +692,21 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
             <div className="page-intro">
               <div>
                 <h1>Admin Dashboard</h1>
-                <p>University-wide overview · Academic Year 2024–2025</p>
+                <p role={dashboardError ? "alert" : "status"}>
+                  {dashboardError
+                    ? `Unable to load dashboard data: ${dashboardError}`
+                    : isLoading && !dashboardData
+                      ? "Loading dashboard data..."
+                      : "University-wide overview"}
+                </p>
+                {dashboardError && (
+                  <button
+                    className="dashboard-retry-button"
+                    onClick={() => setDashboardRetry((count) => count + 1)}
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
               <div className="quick-search">
                 <span>⌕</span>
@@ -472,29 +722,29 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
               <StatCard
                 icon="♙"
                 title="TOTAL STUDENTS"
-                value="8"
-                note="7 currently active"
+                value={metricValue(dashboardData?.total_students)}
+                note={`${metricValue(dashboardData?.total_active_students)} active · ${metricValue(dashboardData?.total_departments)} departments`}
                 color="stat-blue"
               />
               <StatCard
                 icon="♧"
                 title="TOTAL TEACHERS"
-                value="7"
-                note="6 active faculty"
+                value={metricValue(dashboardData?.total_teachers)}
+                note={`${metricValue(dashboardData?.pending_teachers)} pending approvals`}
                 color="stat-purple"
               />
               <StatCard
                 icon="$"
                 title="MONTHLY INCOME"
-                value="$48,250"
-                note="September 2024"
+                value="Unavailable"
+                note="Income data unavailable"
                 color="stat-green"
               />
               <StatCard
                 icon="⚠"
                 title="PENDING FEES"
-                value="$8,000"
-                note="2 outstanding payments"
+                value="Unavailable"
+                note="Fee data unavailable"
                 color="stat-red"
               />
             </div>
@@ -504,27 +754,24 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
 
             <div className="mini-stats">
               <div className="mini-stat green-mini">
-                <strong>68%</strong>
+                <strong>{metricValue(dashboardData?.attendance_rate)}</strong>
                 <span>Attendance Rate</span>
               </div>
               <div className="mini-stat blue-mini">
-                <strong>10</strong>
+                <strong>{metricValue(dashboardData?.total_courses)}</strong>
                 <span>Total Courses</span>
               </div>
               <div className="mini-stat purple-mini">
-                <strong>6</strong>
-                <span>Active Notices</span>
+                <strong>{metricValue(dashboardData?.total_notices)}</strong>
+                <span>Total Notices</span>
               </div>
               <div className="mini-stat orange-mini">
-                <strong>5</strong>
+                <strong>Unavailable</strong>
                 <span>Upcoming Exams</span>
               </div>
             </div>
 
-            <DataTable
-              title="Recent Students"
-              onViewAll={() => setActivePage("Students")}
-            >
+            <DataTable title="Students" onViewAll={() => setActivePage("Students")}>
               <div className="table-scroll">
                 <table>
                   <thead>
@@ -536,32 +783,78 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {students
-                      .filter((s) =>
-                        s.name.toLowerCase().includes(search.toLowerCase())
-                      )
-                      .map((student) => (
-                        <tr key={student.id}>
-                          <td>
-                            <div className="student-cell">
-                              <div className={`student-avatar ${student.color}`}>
-                                {student.initials}
+                    {studentsLoading ? (
+                      <tr>
+                        <td colSpan="4">
+                          <DashboardListState message="Loading students..." />
+                        </td>
+                      </tr>
+                    ) : studentsError ? (
+                      <tr>
+                        <td colSpan="4">
+                          <DashboardListState
+                            error={`Unable to load students: ${studentsError}`}
+                            onRetry={() => setStudentsRetry((count) => count + 1)}
+                          />
+                        </td>
+                      </tr>
+                    ) : filteredStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan="4">
+                          <DashboardListState
+                            message={
+                              search.trim()
+                                ? "No students match your search."
+                                : "No student records available."
+                            }
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredStudents.map((student, index) => {
+                        const initials = student.name
+                          .trim()
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((part) => part.charAt(0))
+                          .join("")
+                          .toUpperCase();
+                        const statusClass =
+                          student.status === "active" ? "paid" : "inactive";
+                        const statusLabel =
+                          student.status.charAt(0).toUpperCase() +
+                          student.status.slice(1);
+
+                        return (
+                          <tr key={student.student_id}>
+                            <td>
+                              <div className="student-cell">
+                                <div
+                                  className={`student-avatar ${avatarColors[index % avatarColors.length]}`}
+                                >
+                                  {initials}
+                                </div>
+                                <div>
+                                  {student.name}
+                                  <span>{student.student_id}</span>
+                                </div>
                               </div>
-                              <div>
-                                {student.name}
-                                <span>{student.id}</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td>
-                            <span className="dept-badge">{student.dept}</span>
-                          </td>
-                          <td>{student.semester}</td>
-                          <td>
-                            <span className="status-badge paid">Active</span>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td>
+                              <span className="dept-badge">
+                                {student.department}
+                              </span>
+                            </td>
+                            <td>Sem {student.semester}</td>
+                            <td>
+                              <span className={`status-badge ${statusClass}`}>
+                                {statusLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -582,23 +875,11 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {payments.map((payment) => (
-                      <tr key={payment.id}>
-                        <td>
-                          <div className="payment-name">
-                            {payment.name}
-                            <span>{payment.id}</span>
-                          </div>
-                        </td>
-                        <td><strong>{payment.amount}</strong></td>
-                        <td className="muted-cell">{payment.date}</td>
-                        <td>
-                          <span className={`status-badge ${payment.status.toLowerCase()}`}>
-                            {payment.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    <tr>
+                      <td colSpan="4" className="muted-cell">
+                        Fee payment data unavailable.
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -609,23 +890,9 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
               onViewAll={() => setActivePage("Reports")}
             >
               <div className="exam-list">
-                {exams.map((exam) => (
-                  <div className="exam-row" key={exam.code}>
-                    <div className="exam-date">
-                      <strong>{exam.day}</strong>
-                      <span>{exam.month}</span>
-                    </div>
-                    <div className="exam-info">
-                      <div className="exam-title">
-                        {exam.title}
-                        <span className={`exam-type ${exam.type.toLowerCase()}`}>
-                          {exam.type}
-                        </span>
-                      </div>
-                      <p>{exam.code} · {exam.time} · {exam.hall}</p>
-                    </div>
-                  </div>
-                ))}
+                <div className="exam-row muted-cell">
+                  Exam schedule data unavailable.
+                </div>
               </div>
             </DataTable>
 
@@ -634,21 +901,29 @@ function Dashboard({ activePage, setActivePage, onLogout }) {
               onViewAll={() => setActivePage("Notices")}
             >
               <div className="notice-list">
-                {notices.map((notice) => (
-                  <div className="notice-row" key={notice.title}>
-                    <div className={`notice-icon ${notice.color}`}>♧</div>
-                    <div className="notice-info">
-                      <div className="notice-meta">
-                        <span className={`notice-category ${notice.color}`}>
-                          {notice.category}
-                        </span>
-                        <span>{notice.date}</span>
+                {noticesLoading ? (
+                  <DashboardListState message="Loading notices..." />
+                ) : noticesError ? (
+                  <DashboardListState
+                    error={`Unable to load notices: ${noticesError}`}
+                    onRetry={() => setNoticesRetry((count) => count + 1)}
+                  />
+                ) : visibleNotices.length === 0 ? (
+                  <DashboardListState message="No notices available." />
+                ) : (
+                  visibleNotices.map((notice) => (
+                    <div className="notice-row" key={notice.id}>
+                      <div className="notice-icon blue">♧</div>
+                      <div className="notice-info">
+                        <div className="notice-meta">
+                          <span>{formatNoticeDate(notice.created_at)}</span>
+                        </div>
+                        <strong>{notice.title}</strong>
+                        <p>By {notice.created_by}</p>
                       </div>
-                      <strong>{notice.title}</strong>
-                      <p>By {notice.by}</p>
                     </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </DataTable>
           </div>

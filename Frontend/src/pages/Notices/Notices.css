@@ -80,6 +80,27 @@
   stroke-linejoin: round;
 }
 
+.notice-search-input {
+  flex: 1;
+  min-width: 180px;
+  height: 43px;
+  padding: 0 13px;
+  border: 1px solid #dce4ef;
+  border-radius: 9px;
+  outline: none;
+  color: #172b4d;
+  background: white;
+  font: inherit;
+}
+
+.notice-search-input:focus {
+  border-color: #2160f5;
+}
+
+.notice-search-input::placeholder {
+  color: #91a0b8;
+}
+
 .notice-filter-options {
   display: flex;
   align-items: center;
@@ -125,7 +146,7 @@
 
 .notice-card-top {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 15px;
   margin-bottom: 12px;
@@ -221,6 +242,12 @@
   stroke: #2160f5;
 }
 
+.notice-actions button:disabled,
+.notice-modal button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .notice-actions button:last-child:hover svg {
   stroke: #e54848;
 }
@@ -273,6 +300,47 @@
   background: white;
   color: #8497b5;
   text-align: center;
+}
+
+.notice-error,
+.notice-modal-error {
+  padding: 12px 15px;
+  border: 1px solid #f0caca;
+  border-radius: 9px;
+  background: #fff7f7;
+  color: #9c3333;
+  font-size: 14px;
+}
+
+.notice-error {
+  margin-bottom: 15px;
+}
+
+.notice-error-state {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.notice-error-state button,
+.notice-modal-error button {
+  border: none;
+  background: transparent;
+  color: #2160f5;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.notice-modal-error {
+  grid-column: 1 / -1;
+}
+
+.notice-detail-status {
+  color: #7185a5;
 }
 
 .notice-modal-overlay {
@@ -409,6 +477,11 @@
   line-height: 1.6;
 }
 
+.notice-view-modal > .notice-details-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .notice-view-meta {
   display: flex;
   flex-wrap: wrap;
@@ -442,6 +515,10 @@
     padding: 18px;
   }
 
+  .notice-search-input {
+    width: 100%;
+  }
+
   .notice-card {
     padding: 18px;
   }
@@ -459,7 +536,8 @@
   }
 
   .notice-full-field,
-  .notice-modal-actions {
+  .notice-modal-actions,
+  .notice-modal-error {
     grid-column: 1;
   }
 }

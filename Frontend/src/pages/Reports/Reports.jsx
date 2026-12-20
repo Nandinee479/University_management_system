@@ -1,347 +1,288 @@
-
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./Reports.css";
 
-const departments = [
-  {
-    code: "CSE",
-    name: "Computer Science & Engineering",
-    students: 4,
-    faculty: 2,
-    courses: 4,
-    attendance: 67,
-    score: 79,
-    status: "Monitor",
-  },
-  {
-    code: "EEE",
-    name: "Electrical & Electronic Engineering",
-    students: 1,
-    faculty: 1,
-    courses: 2,
-    attendance: 100,
-    score: 77,
-    status: "Strong",
-  },
-  {
-    code: "BBA",
-    name: "Business Administration",
-    students: 1,
-    faculty: 1,
-    courses: 1,
-    attendance: 0,
-    score: null,
-    status: "Pending",
-  },
-  {
-    code: "MAT",
-    name: "Mathematics & Physics",
-    students: 1,
-    faculty: 1,
-    courses: 2,
-    attendance: 50,
-    score: 82,
-    status: "Monitor",
-  },
-  {
-    code: "ENG",
-    name: "English & Linguistics",
-    students: 0,
-    faculty: 1,
-    courses: 0,
-    attendance: 0,
-    score: null,
-    status: "Pending",
-  },
-  {
-    code: "BIO",
-    name: "Biological Sciences",
-    students: 1,
-    faculty: 1,
-    courses: 1,
-    attendance: 0,
-    score: 83,
-    status: "Monitor",
-  },
-];
+const REPORT_ENDPOINTS = {
+  overview: "/admin/reports/overview/",
+  summary: "/admin/reports/department-summary/",
+  comparison: "/admin/reports/department-comparison/",
+  performance: "/admin/reports/performance-trend/",
+  attendance: "/admin/reports/attendance-status/",
+};
 
-const performanceData = [
-  { month: "Jan", score: 71 },
-  { month: "Feb", score: 73 },
-  { month: "Mar", score: 76 },
-  { month: "Apr", score: 75 },
-  { month: "May", score: 79 },
-  { month: "Jun", score: 82 },
-];
+function requireObject(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} response has an invalid format.`);
+  }
+  return value;
+}
 
-const attendanceData = [
-  { label: "Present", value: 13, color: "#00bd83" },
-  { label: "Absent", value: 4, color: "#ff6080" },
-  { label: "Late", value: 2, color: "#ffb400" },
-];
+function requireCount(value, field) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`Reports response has an invalid "${field}" value.`);
+  }
+  return value;
+}
 
-function ReportCard({ icon, value, label, note, change, iconClass }) {
+function requireDepartmentRows(value, label, includeName) {
+  if (!Array.isArray(value)) {
+    throw new Error(`${label} response is missing department data.`);
+  }
+
+  return value.map((item, index) => {
+    const row = requireObject(item, `${label} department ${index + 1}`);
+    if (
+      typeof row.department !== "string" ||
+      !row.department.trim() ||
+      (includeName &&
+        (typeof row.department_name !== "string" ||
+          !row.department_name.trim()))
+    ) {
+      throw new Error(`${label} response contains an invalid department.`);
+    }
+
+    return {
+      code: row.department,
+      ...(includeName ? { name: row.department_name } : {}),
+      students: requireCount(row.students, "students"),
+      faculty: requireCount(row.faculty, "faculty"),
+      courses: requireCount(row.courses, "courses"),
+    };
+  });
+}
+
+function requireAvailability(payload, key, label) {
+  const response = requireObject(payload, label);
+  const availability = requireObject(response[key], label);
+  if (
+    response.success !== true ||
+    typeof availability.available !== "boolean" ||
+    typeof availability.message !== "string" ||
+    !availability.message.trim()
+  ) {
+    throw new Error(`${label} response is missing availability information.`);
+  }
+
+  return {
+    available: availability.available,
+    message: availability.message,
+  };
+}
+
+async function fetchReportJson(endpoint, signal) {
+  const response = await fetch(endpoint, {
+    method: "GET",
+    credentials: "include",
+    signal,
+  });
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(`The report service returned invalid data (${response.status}).`);
+  }
+
+  if (!response.ok) {
+    const body = payload && typeof payload === "object" ? payload : {};
+    throw new Error(
+      typeof body.error === "string"
+        ? body.error
+        : `Unable to load reports (${response.status}).`
+    );
+  }
+
+  return requireObject(payload, "Report");
+}
+
+function validateReports(payloads) {
+  const overviewResponse = requireObject(payloads.overview, "Overview");
+  const reports = requireObject(overviewResponse.reports, "Overview");
+  const overview = requireObject(reports.overview, "Overview");
+  if (overviewResponse.success !== true) {
+    throw new Error("The overview report could not be loaded.");
+  }
+
+  const summaryResponse = requireObject(payloads.summary, "Department summary");
+  const comparisonResponse = requireObject(
+    payloads.comparison,
+    "Department comparison"
+  );
+  if (summaryResponse.success !== true || comparisonResponse.success !== true) {
+    throw new Error("Department reports could not be loaded.");
+  }
+  requireCount(summaryResponse.total_departments, "total_departments");
+
+  return {
+    overview: {
+      total_students: requireCount(overview.total_students, "total_students"),
+      active_students: requireCount(overview.active_students, "active_students"),
+      total_teachers: requireCount(overview.total_teachers, "total_teachers"),
+      total_departments: requireCount(
+        overview.total_departments,
+        "total_departments"
+      ),
+      total_courses: requireCount(overview.total_courses, "total_courses"),
+    },
+    departments: requireDepartmentRows(
+      summaryResponse.summary,
+      "Department summary",
+      true
+    ),
+    comparison: requireDepartmentRows(
+      comparisonResponse.comparison,
+      "Department comparison",
+      false
+    ),
+    performance: requireAvailability(
+      payloads.performance,
+      "performance_trend",
+      "Performance trend"
+    ),
+    attendance: requireAvailability(
+      payloads.attendance,
+      "attendance_status",
+      "Attendance status"
+    ),
+  };
+}
+
+function ReportCard({ icon, value, label, note, iconClass }) {
   return (
     <div className="report-stat-card">
       <div className={`report-stat-icon ${iconClass}`}>{icon}</div>
-      <span className="report-change">{change}</span>
-      <h2>{value}</h2>
+      <h2>{value.toLocaleString()}</h2>
       <p>{label}</p>
       <small>{note}</small>
     </div>
   );
 }
 
-function PerformanceChart() {
-  const points = performanceData
-    .map((item, index) => {
-      const x = 45 + index * 190;
-      const y = 270 - (item.score - 50) * 5.4;
-      return `${x},${y}`;
-    })
-    .join(" ");
-
-  const areaPoints = `45,270 ${points} 995,270`;
-
+function UnavailableMetric({ label, message, available }) {
   return (
-    <section className="report-panel performance-panel">
-      <div className="report-panel-heading">
-        <div>
-          <h3>Performance trend</h3>
-          <p>Average assessment score compared with the 75% target</p>
-        </div>
-        <span className="purple-pill">6 months</span>
-      </div>
-
-      <div className="performance-chart">
-        <div className="performance-y-labels">
-          <span>100%</span>
-          <span>95%</span>
-          <span>80%</span>
-          <span>65%</span>
-          <span>50%</span>
-        </div>
-
-        <svg
-          viewBox="0 0 1040 300"
-          preserveAspectRatio="none"
-          className="performance-svg"
-        >
-          <defs>
-            <linearGradient id="performanceFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#2160ff" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#2160ff" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-
-          {[30, 85, 140, 195, 250].map((y) => (
-            <line
-              key={y}
-              x1="45"
-              y1={y}
-              x2="995"
-              y2={y}
-              className="chart-grid-line"
-            />
-          ))}
-
-          <line
-            x1="45"
-            y1="165"
-            x2="995"
-            y2="165"
-            className="target-line"
-          />
-
-          <polygon points={areaPoints} fill="url(#performanceFill)" />
-
-          <polyline
-            points={points}
-            fill="none"
-            stroke="#2160ff"
-            strokeWidth="3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-
-          {performanceData.map((item, index) => {
-            const x = 45 + index * 190;
-            const y = 270 - (item.score - 50) * 5.4;
-
-            return (
-              <circle
-                key={item.month}
-                cx={x}
-                cy={y}
-                r="5"
-                fill="#2160ff"
-                stroke="#2160ff"
-                strokeWidth="2"
-              />
-            );
-          })}
-        </svg>
-
-        <div className="performance-x-labels">
-          {performanceData.map((item) => (
-            <span key={item.month}>{item.month}</span>
-          ))}
-        </div>
-      </div>
-    </section>
+    <div className="unavailable-metric">
+      <strong>{label}</strong>
+      <span>
+        {available
+          ? "Data is available but not displayed in this report."
+          : "Data not available yet"}
+      </span>
+      <small>{message}</small>
+    </div>
   );
 }
 
-function AttendanceChart() {
-  const total = attendanceData.reduce((sum, item) => sum + item.value, 0);
-  const presentPercentage = Math.round((13 / 19) * 100);
-
+function AvailabilityPanel({
+  title,
+  description,
+  available,
+  className = "",
+}) {
   return (
-    <section className="report-panel attendance-panel">
+    <section className={`report-panel unavailable-panel ${className}`}>
       <div className="report-panel-heading">
         <div>
-          <h3>Attendance status</h3>
-          <p>Distribution across recorded classes</p>
+          <h3>{title}</h3>
+          <p>{description}</p>
         </div>
       </div>
-
-      <div className="attendance-donut-area">
-        <div
-          className="attendance-donut"
-          style={{
-            background: `conic-gradient(
-              #00bd83 0% 68.42%,
-              white 68.42% 69.5%,
-              #ffb400 69.5% 79.5%,
-              white 79.5% 80.5%,
-              #ff6080 80.5% 99%,
-              white 99% 100%
-            )`,
-          }}
-        >
-          <div className="donut-center">
-            <strong>{presentPercentage}%</strong>
-            <span>present</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="attendance-legend">
-        {attendanceData.map((item) => (
-          <div className="attendance-legend-item" key={item.label}>
-            <span>
-              <i style={{ background: item.color }} />
-              {item.label}
-            </span>
-            <strong>{item.value}</strong>
-          </div>
-        ))}
+      <div className="unavailable-state" role="status">
+        <strong>
+          {available
+            ? "Data is available but not displayed in this report."
+            : "Data not available yet"}
+        </strong>
+        <span>{description}</span>
       </div>
     </section>
   );
 }
 
 function DepartmentChart({ data }) {
-  const maxValue = 4;
+  const maximumCount = Math.max(
+    0,
+    ...data.flatMap((department) => [
+      department.students,
+      department.faculty,
+      department.courses,
+    ])
+  );
+  const maxValue = Math.max(4, Math.ceil(maximumCount / 4) * 4);
+  const ticks = [4, 3, 2, 1, 0].map((tick) => (maxValue * tick) / 4);
 
   return (
     <section className="report-panel department-chart-panel">
       <div className="report-panel-heading">
         <div>
           <h3>Department comparison</h3>
-          <p>Student enrollment and active course load</p>
+          <p>Students, active faculty, and courses by department</p>
         </div>
       </div>
 
-      <div className="department-chart">
-        <div className="department-chart-y">
-          {[4, 3, 2, 1, 0].map((number) => (
-            <span key={number}>{number}</span>
-          ))}
-        </div>
+      {data.length === 0 ? (
+        <div className="empty-chart">No department comparison data available.</div>
+      ) : (
+        <>
+          <div className="department-chart">
+            <div className="department-chart-y">
+              {ticks.map((number, index) => (
+                <span key={index}>{number.toLocaleString()}</span>
+              ))}
+            </div>
 
-        <div className="department-chart-content">
-          <div className="department-chart-grid">
-            {[0, 1, 2, 3, 4].map((number) => (
-              <div key={number} />
-            ))}
-          </div>
-
-          <div className="department-bars">
-            {data.map((department) => (
-              <div className="department-bar-group" key={department.code}>
-                <div className="department-bar-pair">
-                  <div
-                    className="department-bar students-bar"
-                    style={{
-                      height: `${(department.students / maxValue) * 100}%`,
-                    }}
-                  />
-                  <div
-                    className="department-bar courses-bar"
-                    style={{
-                      height: `${(department.courses / maxValue) * 100}%`,
-                    }}
-                  />
-                </div>
-                <span>{department.code}</span>
+            <div className="department-chart-content">
+              <div className="department-chart-grid">
+                {[0, 1, 2, 3, 4].map((number) => (
+                  <div key={number} />
+                ))}
               </div>
-            ))}
+
+              <div
+                className="department-bars"
+                style={{
+                  gridTemplateColumns: `repeat(${data.length}, minmax(0, 1fr))`,
+                }}
+              >
+                {data.map((department) => (
+                  <div className="department-bar-group" key={department.code}>
+                    <div className="department-bar-pair">
+                      <div
+                        className="department-bar students-bar"
+                        style={{
+                          height: `${(department.students / maxValue) * 100}%`,
+                        }}
+                        title={`Students: ${department.students}`}
+                      />
+                      <div
+                        className="department-bar faculty-bar"
+                        style={{
+                          height: `${(department.faculty / maxValue) * 100}%`,
+                        }}
+                        title={`Faculty: ${department.faculty}`}
+                      />
+                      <div
+                        className="department-bar courses-bar"
+                        style={{
+                          height: `${(department.courses / maxValue) * 100}%`,
+                        }}
+                        title={`Courses: ${department.courses}`}
+                      />
+                    </div>
+                    <span title={department.name || department.code}>
+                      {department.code}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      <div className="department-chart-legend">
-        <span><i className="students-key" /> Students</span>
-        <span><i className="courses-key" /> Courses</span>
-      </div>
-    </section>
-  );
-}
-
-function ReportHighlights({ data }) {
-  const topDepartment = [...data]
-    .filter((item) => item.score !== null)
-    .sort((a, b) => b.score - a.score)[0];
-
-  return (
-    <section className="report-panel highlights-panel">
-      <div className="report-panel-heading">
-        <div>
-          <h3>Report highlights</h3>
-          <p>Key findings for the selected scope</p>
-        </div>
-      </div>
-
-      <div className="highlight-item">
-        <div className="highlight-icon green-highlight">▥</div>
-        <div>
-          <h4>Top academic performance</h4>
-          <p>
-            {topDepartment
-              ? `${topDepartment.code} leads with a ${topDepartment.score}% average score.`
-              : "No academic performance data available."}
-          </p>
-        </div>
-      </div>
-
-      <div className="highlight-item">
-        <div className="highlight-icon blue-highlight">☑</div>
-        <div>
-          <h4>Attendance health</h4>
-          <p>
-            The current attendance rate is 68%, based on 19 recorded sessions.
-          </p>
-        </div>
-      </div>
-
-      <div className="highlight-item">
-        <div className="highlight-icon orange-highlight">⚠</div>
-        <div>
-          <h4>Students requiring support</h4>
-          <p>1 student currently average below the 60% support threshold.</p>
-        </div>
-      </div>
+          <div className="department-chart-legend">
+            <span><i className="students-key" /> Students</span>
+            <span><i className="faculty-key" /> Faculty</span>
+            <span><i className="courses-key" /> Courses</span>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -352,7 +293,7 @@ function AcademicSummary({ data }) {
       <div className="report-panel-heading academic-summary-heading">
         <div>
           <h3>Academic summary by department</h3>
-          <p>Consolidated enrollment, staffing, and performance indicators</p>
+          <p>Recorded enrollment, staffing, and courses</p>
         </div>
         <span className="department-count">{data.length} departments</span>
       </div>
@@ -365,52 +306,28 @@ function AcademicSummary({ data }) {
               <th>Students</th>
               <th>Faculty</th>
               <th>Courses</th>
-              <th>Attendance</th>
-              <th>Average score</th>
-              <th>Status</th>
             </tr>
           </thead>
-
           <tbody>
-            {data.map((department) => (
-              <tr key={department.code}>
-                <td>
-                  <strong>{department.code}</strong>
-                  <span>{department.name}</span>
-                </td>
-                <td>{department.students}</td>
-                <td>{department.faculty}</td>
-                <td>{department.courses}</td>
-                <td>
-                  <div className="attendance-cell">
-                    <span>{department.attendance}%</span>
-                    <div className="attendance-progress">
-                      <div
-                        style={{
-                          width: `${department.attendance}%`,
-                          background:
-                            department.attendance >= 80
-                              ? "#00bd83"
-                              : department.attendance >= 60
-                                ? "#ffb400"
-                                : "#ff6080",
-                        }}
-                      />
-                    </div>
-                  </div>
-                </td>
-                <td>
-                  {department.score === null
-                    ? <span className="no-data">No data</span>
-                    : `${department.score}%`}
-                </td>
-                <td>
-                  <span className={`status-pill ${department.status.toLowerCase()}`}>
-                    {department.status}
-                  </span>
+            {data.length === 0 ? (
+              <tr>
+                <td className="report-empty-row" colSpan="4">
+                  No department summary data available.
                 </td>
               </tr>
-            ))}
+            ) : (
+              data.map((department) => (
+                <tr key={department.code}>
+                  <td>
+                    <strong>{department.code}</strong>
+                    <span>{department.name}</span>
+                  </td>
+                  <td>{department.students.toLocaleString()}</td>
+                  <td>{department.faculty.toLocaleString()}</td>
+                  <td>{department.courses.toLocaleString()}</td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
@@ -418,52 +335,93 @@ function AcademicSummary({ data }) {
   );
 }
 
-function Reports() {
-  const [selectedDepartment, setSelectedDepartment] = useState("All departments");
-  const [selectedSemester, setSelectedSemester] = useState("Current semester");
+function quoteCsv(value) {
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
 
-  const filteredDepartments = useMemo(() => {
-    if (selectedDepartment === "All departments") {
-      return departments;
+function Reports() {
+  const [selectedDepartment, setSelectedDepartment] = useState("all");
+  const [retryCount, setRetryCount] = useState(0);
+  const [reportData, setReportData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoading(true);
+    setError("");
+
+    async function loadReports() {
+      try {
+        const [overview, summary, comparison, performance, attendance] =
+          await Promise.all(
+            Object.values(REPORT_ENDPOINTS).map((endpoint) =>
+              fetchReportJson(endpoint, controller.signal)
+            )
+          );
+        const validated = validateReports({
+          overview,
+          summary,
+          comparison,
+          performance,
+          attendance,
+        });
+
+        if (!controller.signal.aborted) {
+          setReportData(validated);
+        }
+      } catch (requestError) {
+        if (!controller.signal.aborted) {
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Unable to load reports. Please try again."
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
     }
 
-    return departments.filter((item) => item.code === selectedDepartment);
-  }, [selectedDepartment]);
+    loadReports();
+    return () => controller.abort();
+  }, [retryCount]);
 
-  const totalStudents = filteredDepartments.reduce(
-    (sum, item) => sum + item.students,
-    0
-  );
+  const filteredDepartments = useMemo(() => {
+    if (!reportData || selectedDepartment === "all") {
+      return reportData ? reportData.departments : [];
+    }
+    return reportData.departments.filter(
+      (department) => department.code === selectedDepartment
+    );
+  }, [reportData, selectedDepartment]);
+
+  const filteredComparison = useMemo(() => {
+    if (!reportData || selectedDepartment === "all") {
+      return reportData ? reportData.comparison : [];
+    }
+    return reportData.comparison.filter(
+      (department) => department.code === selectedDepartment
+    );
+  }, [reportData, selectedDepartment]);
 
   const exportCSV = () => {
-    const headers = [
-      "Department",
-      "Students",
-      "Faculty",
-      "Courses",
-      "Attendance",
-      "Average Score",
-      "Status",
-    ];
-
-    const rows = filteredDepartments.map((item) => [
-      item.name,
-      item.students,
-      item.faculty,
-      item.courses,
-      `${item.attendance}%`,
-      item.score === null ? "No data" : `${item.score}%`,
-      item.status,
+    const headers = ["Department Code", "Department", "Students", "Faculty", "Courses"];
+    const rows = filteredDepartments.map((department) => [
+      department.code,
+      department.name,
+      department.students,
+      department.faculty,
+      department.courses,
     ]);
-
     const csvContent = [headers, ...rows]
-      .map((row) => row.map((value) => `"${value}"`).join(","))
-      .join("\n");
-
+      .map((row) => row.map(quoteCsv).join(","))
+      .join("\r\n");
     const blob = new Blob(["\uFEFF" + csvContent], {
       type: "text/csv;charset=utf-8;",
     });
-
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -474,102 +432,150 @@ function Reports() {
 
   return (
     <div className="reports-page">
-      <div className="reports-topline">
-        <div>
-          <span className="academic-year-pill">
-            Academic Year 2024–2025
-          </span>
-          <span className="updated-text">Updated today</span>
-        </div>
-      </div>
-
       <div className="reports-heading">
         <div className="reports-title-area">
           <h1>Reports &amp; Analytics</h1>
           <p>
-            Monitor academic performance and operational
-            <br className="desktop-break" /> health across the university.
+            Monitor recorded enrollment and operational
+            <br className="desktop-break" /> data across the university.
           </p>
         </div>
 
         <div className="reports-controls">
           <select
+            aria-label="Filter reports by department"
             value={selectedDepartment}
             onChange={(event) => setSelectedDepartment(event.target.value)}
+            disabled={isLoading || !reportData}
           >
-            <option>All departments</option>
-            {departments.map((item) => (
-              <option key={item.code} value={item.code}>
-                {item.name}
+            <option value="all">All departments</option>
+            {(reportData?.departments || []).map((department) => (
+              <option key={department.code} value={department.code}>
+                {department.name} ({department.code})
               </option>
             ))}
           </select>
 
-          <select
-            value={selectedSemester}
-            onChange={(event) => setSelectedSemester(event.target.value)}
+          <button
+            className="export-report-btn"
+            onClick={exportCSV}
+            disabled={isLoading || !reportData || filteredDepartments.length === 0}
           >
-            <option>Current semester</option>
-            <option>Semester 1</option>
-            <option>Semester 2</option>
-            <option>Semester 3</option>
-            <option>Semester 4</option>
-          </select>
-
-          <button className="export-report-btn" onClick={exportCSV}>
             <span>▥</span>
             Export CSV
           </button>
         </div>
       </div>
 
-      <div className="report-stats-grid">
-        <ReportCard
-          icon="♙"
-          iconClass="stat-blue"
-          value={totalStudents === 7 ? "7" : totalStudents}
-          label="Active Students"
-          note={`${totalStudents === 7 ? 8 : totalStudents} total enrolled`}
-          change="+4.8%"
-        />
+      {isLoading ? (
+        <div className="report-page-state" role="status">
+          Loading reports…
+        </div>
+      ) : error ? (
+        <div className="report-page-state report-error-state" role="alert">
+          <p>{error}</p>
+          <button
+            className="report-retry-btn"
+            onClick={() => setRetryCount((count) => count + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      ) : reportData ? (
+        <>
+          <div className="report-stats-grid">
+            <ReportCard
+              icon="♙"
+              iconClass="stat-blue"
+              value={reportData.overview.total_students}
+              label="Total Students"
+              note="Current recorded total"
+            />
+            <ReportCard
+              icon="☑"
+              iconClass="stat-green"
+              value={reportData.overview.active_students}
+              label="Active Students"
+              note="Current active records"
+            />
+            <ReportCard
+              icon="♧"
+              iconClass="stat-purple"
+              value={reportData.overview.total_teachers}
+              label="Total Teachers"
+              note="Approved teacher accounts"
+            />
+            <ReportCard
+              icon="▣"
+              iconClass="stat-orange"
+              value={reportData.overview.total_departments}
+              label="Total Departments"
+              note="Current recorded total"
+            />
+            <ReportCard
+              icon="▤"
+              iconClass="stat-blue"
+              value={reportData.overview.total_courses}
+              label="Total Courses"
+              note="Current recorded total"
+            />
+          </div>
 
-        <ReportCard
-          icon="☑"
-          iconClass="stat-green"
-          value="68%"
-          label="Attendance Rate"
-          note="19 attendance records"
-          change="+2.3%"
-        />
+          <section className="report-panel unavailable-metrics-panel">
+            <div className="report-panel-heading">
+              <div>
+                <h3>Academic metrics</h3>
+                <p>Attendance and result metrics are not currently provided.</p>
+              </div>
+            </div>
+            <div className="unavailable-metrics-grid">
+              <UnavailableMetric
+                label="Attendance rate"
+                message={reportData.attendance.message}
+                available={reportData.attendance.available}
+              />
+              <UnavailableMetric
+                label="Average score"
+                message={reportData.performance.message}
+                available={reportData.performance.available}
+              />
+              <UnavailableMetric
+                label="Pass rate"
+                message={reportData.performance.message}
+                available={reportData.performance.available}
+              />
+            </div>
+          </section>
 
-        <ReportCard
-          icon="♧"
-          iconClass="stat-purple"
-          value="79%"
-          label="Average Score"
-          note="12 assessments recorded"
-          change="+3.1%"
-        />
+          <AvailabilityPanel
+            title="Performance trend"
+            description={reportData.performance.message}
+            available={reportData.performance.available}
+            className="performance-panel"
+          />
 
-        <ReportCard
-          icon="▣"
-          iconClass="stat-orange"
-          value="92%"
-          label="Pass Rate"
-          note="1 student need attention"
-          change="On track"
-        />
-      </div>
+          <AvailabilityPanel
+            title="Attendance status"
+            description={reportData.attendance.message}
+            available={reportData.attendance.available}
+            className="attendance-panel"
+          />
 
-      <PerformanceChart />
+          <DepartmentChart data={filteredComparison} />
 
-      <AttendanceChart />
-
-      <DepartmentChart data={filteredDepartments} />
-
-      <ReportHighlights data={filteredDepartments} />
-
-      <AcademicSummary data={filteredDepartments} />
+          <AcademicSummary data={filteredDepartments} />
+        </>
+      ) : (
+        <div className="report-page-state">
+          No report data is available.
+          <button
+            className="report-retry-btn"
+            onClick={() => setRetryCount((count) => count + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
     </div>
   );
 }
